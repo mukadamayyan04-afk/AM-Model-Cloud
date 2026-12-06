@@ -222,25 +222,30 @@ class Handler(BaseHTTPRequestHandler):
             limit = max(1, min(100, int(query.get("limit", ["26"])[0])))
             search = query.get("q", [""])[0].strip()
             cursor = query.get("cursor", [""])[0]
-            where = ["r.rn=1"]; args = []
+            where = ["1=1"]; args = []
             if search:
-                where.append("r.name LIKE ?"); args.append("%" + search.replace("%", "\\%").replace("_", "\\_") + "%")
+                where.append("name LIKE ?"); args.append("%" + search + "%")
             if cursor:
                 try:
                     marker = json.loads(__import__("base64").urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
                     last_name = str(marker["name"])
-                    where.append("(r.name COLLATE NOCASE > ? OR (r.name COLLATE NOCASE = ? AND r.name > ?))")
+                    where.append("(name COLLATE NOCASE > ? OR (name COLLATE NOCASE = ? AND name > ?))")
                     args.extend([last_name, last_name, last_name])
                 except Exception as exc: raise ValueError("Invalid pagination cursor") from exc
             args.append(limit + 1)
-            rows = self.db_rows("""WITH counts AS (
-              SELECT name,COUNT(*) AS version_count FROM versions GROUP BY name
+            sql = """WITH selected_names AS (
+              SELECT name FROM versions WHERE """ + " AND ".join(where) + """
+              GROUP BY name ORDER BY name COLLATE NOCASE,name LIMIT ?
+            ), counts AS (
+              SELECT v.name,COUNT(*) AS version_count FROM versions v
+              JOIN selected_names n ON n.name=v.name GROUP BY v.name
             ), ranked AS (
-              SELECT v.*,ROW_NUMBER() OVER(PARTITION BY name ORDER BY created_at DESC,id DESC) AS rn
-              FROM versions v
+              SELECT v.*,ROW_NUMBER() OVER(PARTITION BY v.name ORDER BY v.created_at DESC,v.id DESC) AS rn
+              FROM versions v JOIN selected_names n ON n.name=v.name
             )
             SELECT r.*,c.version_count FROM ranked r JOIN counts c ON c.name=r.name
-            WHERE """ + " AND ".join(where) + " ORDER BY r.name COLLATE NOCASE,r.name LIMIT ?", args)
+            WHERE r.rn=1 ORDER BY r.name COLLATE NOCASE,r.name"""
+            rows = self.db_rows(sql, args)
             has_more = len(rows) > limit
             rows = rows[:limit]
             next_cursor = None
