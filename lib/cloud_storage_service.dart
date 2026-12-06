@@ -86,7 +86,7 @@ class CloudStorageService {
     }
     throw Exception('Background job is still processing. Check the Jobs status endpoint later.');
   }
-  Future<Map<String,dynamic>> retryLastFailedJob() async {
+  Future<Map<String,dynamic>> retryLastFailedJob({void Function(String status)? onStatus}) async {
     final id=lastFailedJobId;
     if(id==null) throw Exception('No failed job is available to retry.');
     final r=await _dio.postUri(_uri('/api/jobs/$id/retry'),data:<String,dynamic>{},options:_auth);
@@ -94,7 +94,7 @@ class CloudStorageService {
   }
   Future<Map<String,dynamic>> startCompute(String modelName,{void Function(String status)? onStatus}) async {
     final r=await _dio.postUri(_uri('/api/compute/start'),data:{'model':modelName},options:_auth);
-    return _waitForJob(Map<String,dynamic>.from(r.data as Map));
+    return _waitForJob(Map<String,dynamic>.from(r.data as Map),onStatus:onStatus);
   }
   Future<void> stopCompute() async {
     await _dio.postUri(_uri('/api/compute/stop'),data:<String,dynamic>{},options:_auth);
