@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'cloud_storage_service.dart';
 import 'github_repository_service.dart';
+import 'vulkan_diagnostics_service.dart';
 
 void main() => runApp(const AMModelCloudApp());
 
@@ -66,6 +67,12 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _githubConnected = false, _githubBusy = false;
   String _githubPath = '', _githubStatus = 'Connect a GitHub repository to browse and import files.';
   Map<String,dynamic>? _serverSystemStatus;
+  final VulkanDiagnosticsService _vulkan = VulkanDiagnosticsService();
+  final TextEditingController _computePromptController = TextEditingController(text: 'Reply with a short hello and confirm local inference is working.');
+  Map<String,dynamic>? _deviceVulkanInfo, _computeRuntimeInfo;
+  String? _computeModelName;
+  String _computeAnswer = '';
+  bool _computeBusy = false;
   final TextEditingController _workerUrlController = TextEditingController();
   final TextEditingController _cloudTokenController = TextEditingController();
   List<CloudModel> _cloudModels = [];
@@ -90,6 +97,7 @@ class _DashboardPageState extends State<DashboardPage> {
     _cloudTokenController.dispose();
     _githubRepoController.dispose();
     _githubTokenController.dispose();
+    _computePromptController.dispose();
     super.dispose();
   }
 
@@ -689,49 +697,158 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   );
 
+  Future<void> _scanDeviceVulkan() async {
+    setState(() { _workerChecking = true; _workerStatus = 'Inspecting Android Vulkan capabilities…'; });
+    try {
+      final info = await _vulkan.inspectDevice();
+      if (mounted) setState(() {
+        _deviceVulkanInfo = info;
+        _workerStatus = info['interpretation']?.toString() ?? 'Device Vulkan scan completed.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _workerStatus = 'Device Vulkan scan failed: $e');
+    } finally { if (mounted) setState(() => _workerChecking = false); }
+  }
+
   Future<void> _checkWorkerEndpoint() async {
     if (!_cloud.isConfigured || _workerChecking) {
       if (mounted) setState(() => _workerStatus = 'Configure the Redmi storage server in Settings before checking its connection.');
       return;
     }
-    setState(() { _workerChecking = true; _workerStatus = 'Checking the self-hosted server…'; });
+    setState(() { _workerChecking = true; _workerStatus = 'Checking server and Vulkan runtime…'; });
     try {
+      final deviceInfo = await _vulkan.inspectDevice();
       await _cloud.testConnection();
       final diagnostics = await _cloud.getSystemStatus();
+      final runtime = await _cloud.getComputeStatus();
       if (mounted) setState(() {
+        _deviceVulkanInfo = deviceInfo;
         _serverSystemStatus = diagnostics;
-        final compute = diagnostics['compute'] as Map<String,dynamic>;
-        _workerStatus = compute['llamaServerInstalled'] == true
-          ? 'Self-hosted server is online. llama-server was detected, but GPU backend and real inference are not yet verified.'
-          : 'Self-hosted server is online. No llama-server runtime is installed; GPU inference is not available yet.';
+        _computeRuntimeInfo = runtime;
+        _workerStatus = runtime['vulkanDeviceDetected'] == true
+          ? 'Vulkan device detected by llama.cpp. Start a GGUF model and run the inference test to verify actual GPU inference.'
+          : 'Server connected, but no Vulkan device is reported by the llama.cpp runtime. GPU inference is not verified.';
       });
     } catch (e) {
-      if (mounted) setState(() => _workerStatus = 'Server check failed: $e');
+      if (mounted) setState(() => _workerStatus = 'Diagnostics failed: $e');
     } finally { if (mounted) setState(() => _workerChecking = false); }
   }
 
-  Widget _workers() => ListView(padding: const EdgeInsets.all(18), children: [
-    const Text('Compute workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
-    const SizedBox(height: 6), Text('Storage connectivity and compute are separate services.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
-    const SizedBox(height: 18),
-    _card(Icons.memory, 'Own-device GPU worker', _serverSystemStatus == null
-      ? 'Run the server connection check to inspect this Redmi server. GPU inference is only marked ready after a compatible runtime and real model test.'
-      : (((_serverSystemStatus!['compute'] as Map<String,dynamic>)['llamaServerInstalled'] == true)
-        ? 'llama-server runtime detected. GPU backend is not yet verified; this is not proof of GPU acceleration.'
-        : 'No llama-server runtime detected. This device currently provides self-hosted model storage, not GPU inference.')),
-    if (_serverSystemStatus != null) _card(Icons.storage, 'Redmi server storage',
-      'Free: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['freeBytes'] as num).toInt())} • Total: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['totalBytes'] as num).toInt())}'),
-    const SizedBox(height: 12),
-    Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Server connectivity check', style: TextStyle(fontWeight: FontWeight.w700)),
-      const SizedBox(height: 8), Text(_workerStatus), const SizedBox(height: 12),
-      SizedBox(width: double.infinity, child: FilledButton.icon(
-        onPressed: _workerChecking ? null : _checkWorkerEndpoint,
-        icon: _workerChecking ? const SizedBox(width: 16,height: 16,child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.network_check),
-        label: Text(_workerChecking ? 'Checking…' : 'Test server connection'),
-      )),
-    ]))),
-  ]);
+  Future<void> _startComputeWorker() async {
+    if (!_cloud.isConfigured || _computeBusy || (_computeModelName ?? '').isEmpty) return;
+    setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Starting Vulkan model worker…'; });
+    try {
+      final result = await _cloud.startCompute(_computeModelName!);
+      final status = await _cloud.getComputeStatus();
+      if (mounted) setState(() {
+        _computeRuntimeInfo = status;
+        _workerStatus = 'Model server started on ${result['device']}. Now run the inference test to verify GPU execution.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _workerStatus = 'Could not start Vulkan worker: $e');
+    } finally { if (mounted) setState(() => _computeBusy = false); }
+  }
+
+  Future<void> _stopComputeWorker() async {
+    if (!_cloud.isConfigured || _computeBusy) return;
+    setState(() => _computeBusy = true);
+    try {
+      await _cloud.stopCompute();
+      final status = await _cloud.getComputeStatus();
+      if (mounted) setState(() { _computeRuntimeInfo = status; _workerStatus = 'Local compute worker stopped.'; });
+    } catch (e) {
+      if (mounted) setState(() => _workerStatus = 'Could not stop worker: $e');
+    } finally { if (mounted) setState(() => _computeBusy = false); }
+  }
+
+  Future<void> _testGpuInference() async {
+    if (!_cloud.isConfigured || _computeBusy) return;
+    setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Running a real local inference request…'; });
+    try {
+      final result = await _cloud.runComputeInference(_computePromptController.text);
+      final status = await _cloud.getComputeStatus();
+      if (mounted) setState(() {
+        _computeAnswer = result['answer']?.toString() ?? '';
+        _computeRuntimeInfo = status;
+        _workerStatus = 'Inference completed through ${result['device']}. The server recorded a successful generation request.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _workerStatus = 'Inference test failed: $e');
+    } finally { if (mounted) setState(() => _computeBusy = false); }
+  }
+
+  Widget _workers() {
+    final ggufModels = _cloudModels.where((m) => m.name.toLowerCase().endsWith('.gguf') || m.format.toLowerCase() == 'gguf').toList();
+    final device = _deviceVulkanInfo;
+    final runtime = _computeRuntimeInfo;
+    return ListView(padding: const EdgeInsets.all(18), children: [
+      const Text('Compute workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 6),
+      Text('Hardware capability, Vulkan backend and successful model inference are reported separately.',
+        style: TextStyle(color: Colors.white.withValues(alpha: .65))),
+      const SizedBox(height: 16),
+      Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Android Vulkan hardware diagnostics', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        Text(device == null ? 'Scan this phone to read Android Vulkan hardware-level and compute declarations.'
+          : '${device['manufacturer']} ${device['model']} • Vulkan ${device['vulkanVersion']} • Compute support: ${device['vulkanComputeSupported']}'),
+        if (device != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(device['interpretation']?.toString() ?? '',
+          style: TextStyle(color: Colors.white.withValues(alpha: .7), fontSize: 12))),
+        const SizedBox(height: 10),
+        SizedBox(width: double.infinity, child: OutlinedButton.icon(
+          onPressed: _workerChecking ? null : _scanDeviceVulkan,
+          icon: const Icon(Icons.memory), label: const Text('Scan device Vulkan support'))),
+      ]))),
+      if (runtime != null) _card(Icons.developer_board, 'llama.cpp Vulkan backend',
+        'Binary: ${runtime['binaryFound']} • Vulkan device: ${runtime['vulkanDeviceDetected']} • Running: ${runtime['processRunning']} • Inference verified: ${runtime['inferenceVerified']}'),
+      if (runtime != null && (runtime['devices']?.toString().isNotEmpty ?? false))
+        _card(Icons.gpu, 'Detected compute devices', runtime['devices'].toString()),
+      if (_serverSystemStatus != null) _card(Icons.storage, 'Redmi server storage',
+        'Free: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['freeBytes'] as num).toInt())} • Total: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['totalBytes'] as num).toInt())}'),
+      Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Self-hosted compute controls', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8), Text(_workerStatus),
+        const SizedBox(height: 10),
+        SizedBox(width: double.infinity, child: OutlinedButton.icon(
+          onPressed: _workerChecking ? null : _checkWorkerEndpoint,
+          icon: const Icon(Icons.network_check), label: const Text('Refresh hardware + server diagnostics'))),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          value: ggufModels.any((m) => m.name == _computeModelName) ? _computeModelName : null,
+          decoration: const InputDecoration(labelText: 'GGUF model stored on your Redmi server', border: OutlineInputBorder()),
+          items: ggufModels.map((m) => DropdownMenuItem(value: m.name, child: Text(m.name, overflow: TextOverflow.ellipsis))).toList(),
+          onChanged: _computeBusy ? null : (v) => setState(() => _computeModelName = v),
+        ),
+        if (ggufModels.isEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(
+          'Upload a .gguf model to your self-hosted server first. Only GGUF models are supported by this llama.cpp worker.',
+          style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12))),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: FilledButton.icon(onPressed: _computeBusy || ggufModels.isEmpty ? null : _startComputeWorker,
+            icon: const Icon(Icons.play_arrow), label: const Text('Start Vulkan worker'))),
+          const SizedBox(width: 8),
+          Expanded(child: OutlinedButton.icon(onPressed: _computeBusy ? null : _stopComputeWorker,
+            icon: const Icon(Icons.stop), label: const Text('Stop worker'))),
+        ]),
+        const Divider(height: 24),
+        const Text('Real inference verification', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        TextField(controller: _computePromptController, minLines: 2, maxLines: 4,
+          decoration: const InputDecoration(labelText: 'Test prompt', border: OutlineInputBorder())),
+        const SizedBox(height: 10),
+        SizedBox(width: double.infinity, child: FilledButton.icon(
+          onPressed: _computeBusy ? null : _testGpuInference,
+          icon: _computeBusy ? const SizedBox(width: 16,height: 16,child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.bolt),
+          label: Text(_computeBusy ? 'Working…' : 'Run actual inference test'))),
+        if (_computeAnswer.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Container(
+          width: double.infinity, padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: const Color(0xFF142A2A), borderRadius: BorderRadius.circular(12)),
+          child: Text(_computeAnswer))),
+      ]))),
+      _card(Icons.info_outline, 'Runtime requirement',
+        'The Redmi Termux server must have a llama-server binary compiled with GGML_VULKAN enabled and a Vulkan device listed by that binary. Android reporting Vulkan support alone does not prove LLM inference is GPU accelerated.'),
+    ]);
+  }
 
   Widget _settings() => ListView(padding: const EdgeInsets.all(18), children: [
     const Text('Settings', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
