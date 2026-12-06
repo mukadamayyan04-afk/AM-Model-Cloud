@@ -289,46 +289,47 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _showVersions(CloudModel model) async {
-    try {
-      final versions = await _cloud.listVersions(model.name);
-      if (!mounted) return;
-      await showModalBottomSheet<void>(
-        context: context, isScrollControlled: true, showDragHandle: true,
-        builder: (sheetContext) => SafeArea(child: SizedBox(
-          height: MediaQuery.of(sheetContext).size.height * .65,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${model.name} • ${versions.length} versions', style: Theme.of(sheetContext).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              Expanded(child: versions.isEmpty ? const Center(child: Text('No versions found.')) : ListView.builder(
-                itemCount: versions.length,
-                itemBuilder: (context, index) {
-                  final version = versions[index];
-                  return Card(child: ListTile(
-                    title: Text(version.createdAt, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text('${formatBytes(version.size)} • SHA-256 ${version.sha256.substring(0, 12)}…'),
-                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                      IconButton(tooltip: 'Download and verify this version', icon: const Icon(Icons.download_outlined),
-                        onPressed: _cloudBusy ? null : () {
-                          Navigator.pop(sheetContext);
-                          _downloadCloudModel(CloudModel(key: model.key, name: model.name, format: version.format,
-                            size: version.size, sha256: version.sha256, uploadedAt: version.createdAt,
-                            versionCount: model.versionCount, latestVersionId: version.id));
-                        }),
-                      IconButton(tooltip: 'Delete this version', icon: const Icon(Icons.delete_outline),
-                        onPressed: () { Navigator.pop(sheetContext); _deleteCloudVersion(model, version); }),
-                    ]),
-                  ));
-                },
-              )),
-            ]),
-          ),
-        )),
-      );
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load version history: $e')));
+    final versions = <CloudVersion>[];
+    String? cursor, error;
+    bool hasMore = false, loading = false, started = false;
+    Future<void> load(StateSetter update, {bool more = false}) async {
+      if (loading) return;
+      update(() { loading = true; error = null; });
+      try {
+        final page = await _cloud.listVersionsPage(model.name, cursor: more ? cursor : null);
+        update(() { if (!more) versions.clear(); versions.addAll(page.items); cursor = page.nextCursor; hasMore = page.hasMore; });
+      } catch (e) { update(() => error = e.toString()); }
+      finally { update(() => loading = false); }
     }
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(builder: (context, setSheetState) {
+        if (!started) { started = true; Future.microtask(() => load(setSheetState)); }
+        return SafeArea(child: SizedBox(height: MediaQuery.of(context).size.height * .68,
+          child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${model.name} • ${versions.length} versions', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 12),
+            if (error != null) Row(children: [Expanded(child: Text('Could not load versions: $error')), TextButton(onPressed: loading ? null : () => load(setSheetState, more: versions.isNotEmpty), child: const Text('Retry'))]),
+            if (loading && versions.isEmpty) const Expanded(child: Center(child: CircularProgressIndicator()))
+            else if (versions.isEmpty && error == null) const Expanded(child: Center(child: Text('No versions found.')))
+            else Expanded(child: ListView.builder(itemCount: versions.length, itemBuilder: (context, index) {
+              final version = versions[index];
+              return Card(child: ListTile(
+                title: Text(version.createdAt, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${formatBytes(version.size)} • SHA-256 ${version.sha256.substring(0, 12)}…'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: 'Download and verify this version', icon: const Icon(Icons.download_outlined), onPressed: _cloudBusy ? null : () {
+                    Navigator.pop(sheetContext);
+                    _downloadCloudModel(CloudModel(key: model.key, name: model.name, format: version.format, size: version.size, sha256: version.sha256, uploadedAt: version.createdAt, versionCount: model.versionCount, latestVersionId: version.id));
+                  }),
+                  IconButton(tooltip: 'Delete this version', icon: const Icon(Icons.delete_outline), onPressed: () { Navigator.pop(sheetContext); _deleteCloudVersion(model, version); }),
+                ]),
+              ));
+            })),
+            if (hasMore || loading) Center(child: loading ? const Padding(padding: EdgeInsets.all(8), child: CircularProgressIndicator()) : OutlinedButton.icon(onPressed: () => load(setSheetState, more: true), icon: const Icon(Icons.expand_more), label: const Text('Load more'))),
+          ]))));
+      }),
+    );
   }
 
   Future<void> _deleteCloudVersion(CloudModel model, CloudVersion version) async {
