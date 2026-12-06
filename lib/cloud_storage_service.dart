@@ -32,7 +32,7 @@ class CloudStorageService {
   static const _secure=FlutterSecureStorage();
   static const _urlKey='am_cloud_worker_url',_tokenKey='am_cloud_access_token';
   final Dio _dio;
-  String? baseUrl,_token;
+  String? baseUrl,_token,lastFailedJobId;
   bool get isConfigured=>(baseUrl??'').isNotEmpty&&(_token??'').isNotEmpty;
   Options get _auth=>Options(headers:{'Authorization':'Bearer $_token'});
   Uri _uri(String path)=>Uri.parse('$baseUrl$path');
@@ -81,9 +81,15 @@ class CloudStorageService {
       final job=Map<String,dynamic>.from((response.data as Map)['job'] as Map);
       final status=job['status']?.toString();
       if(status=='completed') return Map<String,dynamic>.from(job['result'] as Map);
-      if(status=='failed') throw Exception(job['error']?.toString()??'Background job failed.');
+      if(status=='failed') { lastFailedJobId=id; throw Exception(job['error']?.toString()??'Background job failed.'); }
     }
     throw Exception('Background job is still processing. Check the Jobs status endpoint later.');
+  }
+  Future<Map<String,dynamic>> retryLastFailedJob() async {
+    final id=lastFailedJobId;
+    if(id==null) throw Exception('No failed job is available to retry.');
+    final r=await _dio.postUri(_uri('/api/jobs/$id/retry'),data:<String,dynamic>{},options:_auth);
+    return _waitForJob(Map<String,dynamic>.from(r.data as Map));
   }
   Future<Map<String,dynamic>> startCompute(String modelName) async {
     final r=await _dio.postUri(_uri('/api/compute/start'),data:{'model':modelName},options:_auth);
