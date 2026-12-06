@@ -27,7 +27,7 @@ class GitHubRepositoryService {
     repository=await _secure.read(key:_repoKey);
   }
   Future<void> connect({required String repo, String? token}) async {
-    final clean=repo.trim().replaceAll(RegExp(r'^https?://github\\.com/'),'').replaceAll(RegExp(r'\\.git$'),'').replaceAll(RegExp(r'/+$'),'');
+    final clean=repo.trim().replaceAll(RegExp(r'^https?://github\.com/'),'').replaceAll(RegExp(r'\.git$'),'').replaceAll(RegExp(r'/+$'),'');
     if(!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(clean)) {
       throw Exception('Enter repository as owner/name.');
     }
