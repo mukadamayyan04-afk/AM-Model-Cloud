@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-hosted AM Model Cloud storage API. Python standard library only."""
 from __future__ import annotations
-import argparse, hashlib, hmac, json, re, secrets, shutil, sqlite3, uuid, platform
+import argparse, hashlib, hmac, json, re, secrets, shutil, sqlite3, uuid, platform, subprocess, threading, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,6 +11,124 @@ APP_DIR = Path.home() / ".am-model-cloud"
 DEFAULT_DATA = Path.home() / "AMModelCloud" / "data"
 CONFIG = APP_DIR / "server.json"
 MAX_UPLOAD = 20 * 1024 * 1024 * 1024
+COMPUTE_PORT = 8766
+COMPUTE_LOCK = threading.RLock()
+COMPUTE_PROCESS = None
+COMPUTE_MODEL = None
+COMPUTE_DEVICE = None
+COMPUTE_LAST_INFERENCE = None
+COMPUTE_LOG = APP_DIR / "llama-server.log"
+
+
+def run_probe(command, timeout=8):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        return {"available": result.returncode == 0, "output": (result.stdout + "\\n" + result.stderr).strip()[-12000:]}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "output": str(exc)}
+
+def llama_binary():
+    configured = str(json.loads(CONFIG.read_text(encoding="utf-8")).get("llama_server", "")) if CONFIG.exists() else ""
+    candidate = configured or shutil.which("llama-server") or str(Path.home() / "bin" / "llama-server")
+    return candidate if Path(candidate).is_file() and Path(candidate).stat().st_mode & 0o111 else None
+
+def compute_status():
+    binary = llama_binary()
+    devices = run_probe([binary, "--list-devices"], 12) if binary else {"available": False, "output": "llama-server executable not found"}
+    vulkan = run_probe([shutil.which("vulkaninfo"), "--summary"], 8) if shutil.which("vulkaninfo") else {"available": False, "output": "vulkaninfo utility not found"}
+    with COMPUTE_LOCK:
+        process = COMPUTE_PROCESS
+        running = process is not None and process.poll() is None
+        return {
+            "binaryFound": bool(binary), "binaryPath": binary or "",
+            "vulkanProbeAvailable": vulkan["available"], "vulkanProbe": vulkan["output"][:4000],
+            "deviceListAvailable": devices["available"],
+            "devices": devices["output"][:8000],
+            "vulkanDeviceDetected": bool(re.search(r"Vulkan\\d*\\s*[:(]", devices["output"], re.I)),
+            "processRunning": running, "model": COMPUTE_MODEL or "",
+            "device": COMPUTE_DEVICE or "",
+            "inferenceVerified": COMPUTE_LAST_INFERENCE is not None,
+            "lastInference": COMPUTE_LAST_INFERENCE or "",
+            "status": "inference_verified" if COMPUTE_LAST_INFERENCE else ("server_running" if running else "ready_to_configure" if binary else "runtime_missing")
+        }
+
+def find_model(name, data_dir, db_path):
+    rows = []
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM versions WHERE name=? ORDER BY created_at DESC LIMIT 1", (safe_name(name),)).fetchall()]
+    if not rows: raise ValueError("Model not found in self-hosted model storage")
+    row = rows[0]; path = Path(row["file_path"]).resolve()
+    models_root = (data_dir / "models").resolve()
+    if models_root not in path.parents or not path.is_file(): raise ValueError("Model path is outside the model vault or missing")
+    if path.suffix.lower() != ".gguf": raise ValueError("Vulkan llama.cpp worker currently accepts GGUF models only")
+    return row, path
+
+def start_compute(model_name, data_dir, db_path):
+    global COMPUTE_PROCESS, COMPUTE_MODEL, COMPUTE_DEVICE, COMPUTE_LAST_INFERENCE
+    binary = llama_binary()
+    if not binary: raise RuntimeError("llama-server not installed. Install a build with Vulkan backend enabled first.")
+    devices = run_probe([binary, "--list-devices"], 15)
+    match = re.search(r"(Vulkan\\d*)\\s*[:(]", devices["output"], re.I)
+    if not devices["available"] or not match:
+        raise RuntimeError("No Vulkan device was reported by llama-server --list-devices. CPU fallback is not being labelled as GPU.")
+    device = match.group(1)
+    row, model_path = find_model(model_name, data_dir, db_path)
+    with COMPUTE_LOCK:
+        if COMPUTE_PROCESS is not None and COMPUTE_PROCESS.poll() is None:
+            raise RuntimeError("A compute worker is already running. Stop it before changing the model.")
+        COMPUTE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        log = COMPUTE_LOG.open("ab")
+        try:
+            COMPUTE_PROCESS = subprocess.Popen([
+                binary, "--model", str(model_path), "--host", "127.0.0.1", "--port", str(COMPUTE_PORT),
+                "--device", device, "--n-gpu-layers", "99", "--ctx-size", "1024"
+            ], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=str(model_path.parent))
+        finally:
+            log.close()
+        COMPUTE_MODEL = row["name"]; COMPUTE_DEVICE = device; COMPUTE_LAST_INFERENCE = None
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        if COMPUTE_PROCESS.poll() is not None:
+            raise RuntimeError("llama-server exited during startup. Check the worker log; GPU memory or backend compatibility may be insufficient.")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{COMPUTE_PORT}/health", timeout=2) as response:
+                if response.status == 200: return {"started": True, "model": COMPUTE_MODEL, "device": device}
+        except (OSError, urllib.error.URLError): time.sleep(1)
+    raise RuntimeError("llama-server did not become healthy within 45 seconds")
+
+def stop_compute():
+    global COMPUTE_PROCESS, COMPUTE_MODEL, COMPUTE_DEVICE
+    with COMPUTE_LOCK:
+        if COMPUTE_PROCESS is not None and COMPUTE_PROCESS.poll() is None:
+            COMPUTE_PROCESS.terminate()
+            try: COMPUTE_PROCESS.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                COMPUTE_PROCESS.kill(); COMPUTE_PROCESS.wait(timeout=4)
+        COMPUTE_PROCESS = None; COMPUTE_MODEL = None; COMPUTE_DEVICE = None
+    return {"stopped": True}
+
+def run_inference(prompt):
+    global COMPUTE_LAST_INFERENCE
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+        raise ValueError("Prompt must contain 1 to 4000 characters")
+    with COMPUTE_LOCK:
+        if COMPUTE_PROCESS is None or COMPUTE_PROCESS.poll() is not None:
+            raise RuntimeError("Start a Vulkan model worker before running inference")
+    body = json.dumps({"messages":[{"role":"user","content":prompt}],"max_tokens":96,"temperature":0.2,"stream":False}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{COMPUTE_PORT}/v1/chat/completions", data=body,
+        headers={"Content-Type":"application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response: result = json.loads(response.read().decode())
+    except (OSError, urllib.error.URLError) as exc: raise RuntimeError(f"Inference request failed: {exc}") from exc
+    choices = result.get("choices") or []
+    answer = choices[0].get("message", {}).get("content", "") if choices else ""
+    if not answer: raise RuntimeError("Inference returned no generated text")
+    COMPUTE_LAST_INFERENCE = utc_now()
+    return {"ok": True, "model": COMPUTE_MODEL, "device": COMPUTE_DEVICE, "answer": answer,
+        "usage": result.get("usage", {})}
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -85,20 +203,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return
         if parsed.path == "/api/system/status":
             usage = shutil.disk_usage(self.data_dir)
-            llama_server = shutil.which("llama-server")
-            vulkan_info = shutil.which("vulkaninfo")
             self.send_json(200, {
                 "device": {"platform": platform.system(), "architecture": platform.machine()},
                 "storage": {"totalBytes": usage.total, "usedBytes": usage.used, "freeBytes": usage.free},
-                "compute": {
-                    "llamaServerInstalled": bool(llama_server),
-                    "vulkanProbeInstalled": bool(vulkan_info),
-                    "gpuReady": False,
-                    "status": "runtime_not_configured" if not llama_server else "runtime_detected_gpu_not_verified",
-                    "message": "A llama.cpp runtime or Vulkan utility being installed does not prove GPU inference is active. A compatible Vulkan build and a real inference test are still required."
-                }
+                "compute": compute_status()
             })
             return
+        if parsed.path == "/api/compute/status":
+            self.send_json(200, compute_status()); return
         if parsed.path == "/api/models":
             rows = self.db_rows("""SELECT v.*,(SELECT COUNT(*) FROM versions x WHERE x.name=v.name) AS version_count
               FROM versions v WHERE v.created_at=(SELECT MAX(x.created_at) FROM versions x WHERE x.name=v.name)
@@ -155,6 +267,24 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,OSError,ConnectionError) as exc:
             if temp_path: temp_path.unlink(missing_ok=True)
             self.send_json(400,{"error":str(exc)})
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if not self.authorized(): return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 8192: self.send_json(413, {"error":"Request too large"}); return
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            if parsed.path == "/api/compute/start":
+                result = start_compute(str(payload.get("model", "")), self.data_dir, self.db_path)
+                self.send_json(200, result); return
+            if parsed.path == "/api/compute/stop":
+                self.send_json(200, stop_compute()); return
+            if parsed.path == "/api/compute/infer":
+                self.send_json(200, run_inference(payload.get("prompt"))); return
+            self.send_json(404, {"error":"Not found"})
+        except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+            self.send_json(400, {"error":str(exc)})
+
     def do_DELETE(self):
         parsed = urlparse(self.path); match = re.fullmatch(r"/api/models/([^/]+)",parsed.path)
         if not match: self.send_json(404,{"error":"Not found"}); return
