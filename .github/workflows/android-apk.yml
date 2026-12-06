@@ -36,7 +36,7 @@ jobs:
           from pathlib import Path
           path = Path('android/app/src/main/AndroidManifest.xml')
           text = path.read_text()
-          text = text.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application android:usesCleartextTraffic="true"', 1)
+          text = text.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\\n    <application android:usesCleartextTraffic="true"', 1)
           path.write_text(text)
           PY
       - name: Resolve packages
@@ -47,29 +47,32 @@ jobs:
         run: rm -f test/widget_test.dart
       - name: Run unit tests
         run: flutter test
-      - name: Build Redmi-compatible arm64 debug APK
-        run: flutter build apk --debug --target-platform android-arm64
-      - name: Verify APK archive and signature
+      - name: Build optimized Redmi-compatible arm64 release APK
+        run: flutter build apk --release --target-platform android-arm64 --split-debug-info=build/symbols
+      - name: Verify APK archive, signature, package and reduced size
         run: |
-          APK=build/app/outputs/flutter-apk/app-debug.apk
+          APK=build/app/outputs/flutter-apk/app-release.apk
           test -s "$APK"
           unzip -t "$APK"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)"
           "$APKSIGNER" verify --verbose "$APK"
           BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK" | head -n 1
-      - name: Upload APK artifact
+          SIZE="$(stat -c%s "$APK")"
+          echo "Optimized APK size: $SIZE bytes"
+          test "$SIZE" -lt 89411715
+      - name: Upload optimized APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: am-model-cloud-arm64-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: am-model-cloud-arm64-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
-      - name: Publish public APK release
+      - name: Publish public optimized APK release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: am-model-cloud-build-${{ github.run_number }}
           name: AM Model Cloud build ${{ github.run_number }}
           prerelease: true
           generate_release_notes: true
-          files: build/app/outputs/flutter-apk/app-debug.apk
+          files: build/app/outputs/flutter-apk/app-release.apk
