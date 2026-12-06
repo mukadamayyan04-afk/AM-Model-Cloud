@@ -1,0 +1,52 @@
+name: Validate self-hosted server
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/workflows/server-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Python server
+        run: python -m py_compile server/server.py
+      - name: Test authenticated upload, versioning, download and delete
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATA_DIR="$RUNNER_TEMP/am-model-cloud-test"
+          python server/server.py --host 127.0.0.1 --port 18765 --data "$DATA_DIR" > "$RUNNER_TEMP/am-server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18765/health >/dev/null; then break; fi
+            sleep 1
+          done
+          TOKEN=$(python -c "import json,pathlib; print(json.loads((pathlib.Path.home()/'.am-model-cloud/server.json').read_text())['token'])")
+          printf 'test-model-v1' > "$RUNNER_TEMP/model.bin"
+          curl -fsS -X PUT http://127.0.0.1:18765/api/models \
+            -H "Authorization: Bearer $TOKEN" -H 'X-Model-Name: test-model.gguf' \
+            -H 'X-Model-Format: gguf' -H 'Content-Type: application/octet-stream' \
+            --data-binary @"$RUNNER_TEMP/model.bin" > "$RUNNER_TEMP/upload1.json"
+          printf 'test-model-v2' > "$RUNNER_TEMP/model.bin"
+          curl -fsS -X PUT http://127.0.0.1:18765/api/models \
+            -H "Authorization: Bearer $TOKEN" -H 'X-Model-Name: test-model.gguf' \
+            -H 'X-Model-Format: gguf' -H 'Content-Type: application/octet-stream' \
+            --data-binary @"$RUNNER_TEMP/model.bin" > "$RUNNER_TEMP/upload2.json"
+          curl -fsS http://127.0.0.1:18765/api/models -H "Authorization: Bearer $TOKEN" > "$RUNNER_TEMP/list.json"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('$RUNNER_TEMP/list.json').read_text()); assert len(d['models'])==1 and d['models'][0]['versionCount']==2"
+          curl -fsS http://127.0.0.1:18765/api/models/test-model.gguf/versions -H "Authorization: Bearer $TOKEN" > "$RUNNER_TEMP/versions.json"
+          VERSION=$(python -c "import json,pathlib; print(json.loads(pathlib.Path('$RUNNER_TEMP/versions.json').read_text())['versions'][0]['id'])")
+          curl -fsS "http://127.0.0.1:18765/api/models/test-model.gguf/download?version=$VERSION" \
+            -H "Authorization: Bearer $TOKEN" -o "$RUNNER_TEMP/download.bin"
+          cmp "$RUNNER_TEMP/model.bin" "$RUNNER_TEMP/download.bin"
+          curl -fsS -X DELETE "http://127.0.0.1:18765/api/models/test-model.gguf?version=$VERSION" -H "Authorization: Bearer $TOKEN" >/dev/null
+          echo "Self-hosted server API smoke test passed."
