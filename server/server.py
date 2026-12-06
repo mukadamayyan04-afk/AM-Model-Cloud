@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
+from job_queue import BackgroundJobQueue
 
 APP_DIR = Path.home() / ".am-model-cloud"
 DEFAULT_DATA = Path.home() / "AMModelCloud" / "data"
@@ -186,9 +187,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
     def db_rows(self, sql, args=()):
+        started = time.perf_counter()
         with sqlite3.connect(self.db_path) as db:
             db.row_factory = sqlite3.Row
-            return [dict(row) for row in db.execute(sql, args).fetchall()]
+            rows = [dict(row) for row in db.execute(sql, args).fetchall()]
+        print(json.dumps({"event":"sql_query","endpoint":urlparse(self.path).path,
+          "query_count":1,"duration_ms":round((time.perf_counter()-started)*1000,2)}))
+        return rows
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -270,6 +275,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"versions": [{"id":r["id"],"name":r["name"],"format":r["format"],"size":r["size"],"sha256":r["sha256"],"createdAt":r["created_at"]} for r in rows],
               "nextCursor":next_cursor,"hasMore":has_more,"pageSize":limit})
             return
+        job_match = re.fullmatch(r"/api/jobs/([0-9a-fA-F-]{36})", parsed.path)
+        if job_match:
+            job = self.server.job_queue.get(job_match.group(1))
+            if job is None: self.send_json(404, {"error":"Job not found"}); return
+            self.send_json(200, {"job":job}); return
+        if parsed.path == "/api/jobs":
+            self.send_json(200, {"jobs":self.server.job_queue.recent(26)}); return
         match = re.fullmatch(r"/api/models/([^/]+)/download", parsed.path)
         if match:
             name = unquote(match.group(1)); version_id = parse_qs(parsed.query).get("version", [""])[0]
@@ -319,12 +331,21 @@ class Handler(BaseHTTPRequestHandler):
             if length > 8192: self.send_json(413, {"error":"Request too large"}); return
             payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             if parsed.path == "/api/compute/start":
-                result = start_compute(str(payload.get("model", "")), self.data_dir, self.db_path)
-                self.send_json(200, result); return
+                job_id = self.server.job_queue.enqueue("compute_start", {"model":str(payload.get("model", ""))})
+                self.send_json(202, {"jobId":job_id,"status":"queued"}); return
             if parsed.path == "/api/compute/stop":
                 self.send_json(200, stop_compute()); return
             if parsed.path == "/api/compute/infer":
-                self.send_json(200, run_inference(payload.get("prompt"))); return
+                prompt = payload.get("prompt")
+                if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>4000:
+                    self.send_json(400, {"error":"Prompt must contain 1 to 4000 characters"}); return
+                job_id = self.server.job_queue.enqueue("compute_infer", {"prompt":prompt})
+                self.send_json(202, {"jobId":job_id,"status":"queued"}); return
+            retry_match = re.fullmatch(r"/api/jobs/([0-9a-fA-F-]{36})/retry",parsed.path)
+            if retry_match:
+                if not self.server.job_queue.retry(retry_match.group(1)):
+                    self.send_json(409, {"error":"Only failed jobs can be retried"}); return
+                self.send_json(202, {"jobId":retry_match.group(1),"status":"queued"}); return
             self.send_json(404, {"error":"Not found"})
         except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
             self.send_json(400, {"error":str(exc)})
@@ -350,6 +371,13 @@ def main():
     data_dir.mkdir(parents=True,exist_ok=True); db_path=data_dir/"catalog.sqlite3"; init_db(db_path)
     server=ThreadingHTTPServer((args.host,args.port),Handler)
     server.access_token=token; server.data_dir=data_dir; server.db_path=db_path
+    def execute_job(job_type, payload):
+        if job_type == "compute_start":
+            return start_compute(str(payload.get("model","")), data_dir, db_path)
+        if job_type == "compute_infer":
+            return run_inference(payload.get("prompt"))
+        raise ValueError("Unsupported job type")
+    server.job_queue=BackgroundJobQueue(db_path, execute_job)
     print(f"AM Model Cloud listening on http://{args.host}:{args.port}")
     print(f"Model data directory: {data_dir}")
     print("Keep Termux running while the app uses the server. Press Ctrl+C to stop.")
