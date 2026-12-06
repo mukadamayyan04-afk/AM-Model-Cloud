@@ -620,7 +620,7 @@ class _DashboardPageState extends State<DashboardPage> {
         leading: const CircleAvatar(child: Icon(Icons.cloud_outlined)),
         title: Text(model.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text('${formatBytes(model.size)} • ${model.versionCount} version(s) • ${model.uploadedAt}'),
-        trailing: PopupMenuButton<String>(
+        trailing: _pendingDownloads.contains(model.key) ? const SizedBox(width: 24,height: 24,child: CircularProgressIndicator(strokeWidth: 2)) : PopupMenuButton<String>(
           onSelected: (action) {
             if (action == 'download') _downloadCloudModel(model);
             if (action == 'versions') _showVersions(model);
