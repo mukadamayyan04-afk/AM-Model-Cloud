@@ -76,6 +76,8 @@ class _DashboardPageState extends State<DashboardPage> {
   final TextEditingController _workerUrlController = TextEditingController();
   final TextEditingController _cloudTokenController = TextEditingController();
   List<CloudModel> _cloudModels = [];
+  String? _cloudNextCursor;
+  bool _cloudHasMore = false, _cloudLoadingMore = false;
   bool _cloudConfigured = false;
   bool _cloudLoading = false;
   bool _cloudBusy = false;
@@ -223,13 +225,24 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!_cloud.isConfigured) return;
     setState(() => _cloudLoading = true);
     try {
-      final models = await _cloud.listModels();
-      if (mounted) setState(() => _cloudModels = models);
+      final page = await _cloud.listModelsPage();
+      if (mounted) setState(() { _cloudModels = page.items; _cloudNextCursor = page.nextCursor; _cloudHasMore = page.hasMore; });
     } catch (e) {
       if (showErrors && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load cloud models: $e')));
     } finally {
       if (mounted) setState(() => _cloudLoading = false);
     }
+  }
+
+  Future<void> _loadMoreCloud() async {
+    if (_cloudLoadingMore || !_cloudHasMore || _cloudNextCursor == null) return;
+    setState(() => _cloudLoadingMore = true);
+    try {
+      final page = await _cloud.listModelsPage(cursor: _cloudNextCursor);
+      if (mounted) setState(() { _cloudModels = [..._cloudModels, ...page.items]; _cloudNextCursor = page.nextCursor; _cloudHasMore = page.hasMore; });
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load more cloud models: $e'), action: SnackBarAction(label: 'Retry', onPressed: _loadMoreCloud)));
+    } finally { if (mounted) setState(() => _cloudLoadingMore = false); }
   }
 
   Future<void> _uploadModel(ModelRecord model) async {
@@ -616,6 +629,7 @@ class _DashboardPageState extends State<DashboardPage> {
           ],
         ),
       ))),
+    if (_cloudHasMore || _cloudLoadingMore) Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Center(child: _cloudLoadingMore ? const CircularProgressIndicator() : OutlinedButton.icon(onPressed: _loadMoreCloud, icon: const Icon(Icons.expand_more), label: const Text('Load more')))),
     const SizedBox(height: 14),
     Text('Storage is limited by the free space available on your Redmi. Keep backups of important models.',
       style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
