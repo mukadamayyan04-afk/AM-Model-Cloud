@@ -23,6 +23,9 @@ class BackgroundJobQueue:
               result TEXT, error TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_due ON jobs(status,run_after,created_at,id)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created_id ON jobs(created_at DESC,id DESC)")
+            # Recover jobs interrupted by a process/device restart.
+            db.execute("UPDATE jobs SET status='retrying',run_after=?,updated_at=? WHERE status='processing'",
+              (time.time(), now()))
         self.thread = threading.Thread(target=self._run, daemon=True, name="am-model-cloud-job-worker")
         self.thread.start()
 
