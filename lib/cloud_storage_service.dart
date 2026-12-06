@@ -1,22 +1,25 @@
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CloudModel {
-  const CloudModel({required this.key,required this.name,required this.size,required this.uploadedAt,required this.versionCount,required this.latestVersionId});
-  final String key,name,uploadedAt,latestVersionId;
+  const CloudModel({required this.key,required this.name,required this.format,required this.size,required this.sha256,required this.uploadedAt,required this.versionCount,required this.latestVersionId});
+  final String key,name,format,sha256,uploadedAt,latestVersionId;
   final int size,versionCount;
   factory CloudModel.fromJson(Map<String,dynamic> j)=>CloudModel(
-    key:j['id'] as String,name:j['name'] as String,size:(j['size'] as num).toInt(),
+    key:j['id'] as String,name:j['name'] as String,format:j['format'] as String,
+    size:(j['size'] as num).toInt(),sha256:j['sha256'] as String,
     uploadedAt:j['uploadedAt'] as String,versionCount:(j['versionCount'] as num).toInt(),
     latestVersionId:j['latestVersionId'] as String);
 }
 class CloudVersion {
-  const CloudVersion({required this.id,required this.size,required this.sha256,required this.createdAt});
-  final String id,sha256,createdAt;
+  const CloudVersion({required this.id,required this.format,required this.size,required this.sha256,required this.createdAt});
+  final String id,format,sha256,createdAt;
   final int size;
   factory CloudVersion.fromJson(Map<String,dynamic> j)=>CloudVersion(
-    id:j['id'] as String,size:(j['size'] as num).toInt(),sha256:j['sha256'] as String,createdAt:j['createdAt'] as String);
+    id:j['id'] as String,format:j['format'] as String,size:(j['size'] as num).toInt(),
+    sha256:j['sha256'] as String,createdAt:j['createdAt'] as String);
 }
 class CloudStorageService {
   CloudStorageService({Dio? dio}):_dio=dio??Dio();
@@ -59,14 +62,14 @@ class CloudStorageService {
     final rows=r.data['models'] as List<dynamic>? ?? [];
     return rows.map((e)=>CloudModel.fromJson(e as Map<String,dynamic>)).toList();
   }
-  Future<void> uploadFile(File file,{required String name}) async {
+  Future<void> uploadFile(File file,{required String name, void Function(int sent,int total)? onProgress}) async {
     final size=await file.length();
     final format=name.contains('.')?name.split('.').last.toLowerCase():'unknown';
     final response=await _dio.putUri(_uri('/api/models'),data:file.openRead(),
       options:Options(headers:{'Authorization':'Bearer $_token','Content-Type':'application/octet-stream',
         'Content-Length':size,'X-Model-Name':name,'X-Model-Format':format},
         contentType:'application/octet-stream',validateStatus:(s)=>s!=null&&s>=200&&s<300),
-      onSendProgress:(sent,total){});
+      onSendProgress:onProgress);
     if(response.statusCode!=201) throw Exception('Server upload failed (' + response.statusCode.toString() + ').');
   }
   Future<List<CloudVersion>> listVersions(String name) async {
@@ -78,7 +81,19 @@ class CloudStorageService {
   Future<void> downloadFile(CloudModel model,String destinationPath) async {
     final uri=_uri('/api/models/' + Uri.encodeComponent(model.name) + '/download')
       .replace(queryParameters:{'version':model.latestVersionId});
-    await _dio.downloadUri(uri,destinationPath,options:_auth);
+    try {
+      await _dio.downloadUri(uri,destinationPath,options:_auth);
+      final digest=await sha256.bind(File(destinationPath).openRead()).first;
+      if(digest.toString()!=model.sha256) throw Exception('Downloaded model failed SHA-256 verification.');
+    } catch (_) {
+      final file=File(destinationPath);
+      if(await file.exists()) await file.delete();
+      rethrow;
+    }
+  }
+  Future<void> deleteVersion(String name,String versionId) async {
+    final uri=_uri('/api/models/' + Uri.encodeComponent(name)).replace(queryParameters:{'version':versionId});
+    await _dio.deleteUri(uri,options:_auth);
   }
   Future<void> deleteModel(String key) async {
     await _dio.deleteUri(_uri('/api/models/' + Uri.encodeComponent(key)),options:_auth);

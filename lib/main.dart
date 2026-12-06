@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'cloud_storage_service.dart';
 
 void main() => runApp(const AMModelCloudApp());
@@ -63,6 +64,9 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _cloudConfigured = false;
   bool _cloudLoading = false;
   bool _cloudBusy = false;
+  bool _workerChecking = false;
+  String _workerStatus = 'No compute worker is registered. This build provides model storage, not GPU inference.';
+  String? _transferStatus;
 
   @override
   void initState() {
@@ -79,11 +83,15 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _loadCloudConfig() async {
-    await _cloud.loadConfig();
-    if (!mounted) return;
-    _workerUrlController.text = _cloud.baseUrl ?? '';
-    setState(() => _cloudConfigured = _cloud.isConfigured);
-    if (_cloudConfigured) await _refreshCloud(showErrors: false);
+    try {
+      await _cloud.loadConfig();
+      if (!mounted) return;
+      _workerUrlController.text = _cloud.baseUrl ?? '';
+      setState(() => _cloudConfigured = _cloud.isConfigured);
+      if (_cloudConfigured) await _refreshCloud(showErrors: false);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not load secure server settings: $e');
+    }
   }
 
   Future<void> _saveCloudConfig() async {
@@ -122,13 +130,15 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!_cloud.isConfigured || _cloudBusy) return;
     setState(() => _cloudBusy = true);
     try {
-      await _cloud.uploadFile(File(model.path), name: model.name);
+      await _cloud.uploadFile(File(model.path), name: model.name, onProgress: (sent, total) {
+        if (mounted && total > 0) setState(() => _transferStatus = 'Uploading ${model.name}: ${(sent * 100 / total).clamp(0,100).toStringAsFixed(0)}%');
+      });
       await _refreshCloud(showErrors: false);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded ${model.name} to your Redmi server.')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e')));
     } finally {
-      if (mounted) setState(() => _cloudBusy = false);
+      if (mounted) setState(() { _cloudBusy = false; _transferStatus = null; });
     }
   }
 
@@ -179,18 +189,17 @@ class _DashboardPageState extends State<DashboardPage> {
                   return Card(child: ListTile(
                     title: Text(version.createdAt, maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text('${formatBytes(version.size)} • SHA-256 ${version.sha256.substring(0, 12)}…'),
-                    trailing: IconButton(
-                      tooltip: 'Download this version',
-                      icon: const Icon(Icons.download_outlined),
-                      onPressed: _cloudBusy ? null : () {
-                        Navigator.pop(sheetContext);
-                        _downloadCloudModel(CloudModel(
-                          key: model.key, name: model.name, size: version.size,
-                          uploadedAt: version.createdAt, versionCount: model.versionCount,
-                          latestVersionId: version.id,
-                        ));
-                      },
-                    ),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(tooltip: 'Download and verify this version', icon: const Icon(Icons.download_outlined),
+                        onPressed: _cloudBusy ? null : () {
+                          Navigator.pop(sheetContext);
+                          _downloadCloudModel(CloudModel(key: model.key, name: model.name, format: version.format,
+                            size: version.size, sha256: version.sha256, uploadedAt: version.createdAt,
+                            versionCount: model.versionCount, latestVersionId: version.id));
+                        }),
+                      IconButton(tooltip: 'Delete this version', icon: const Icon(Icons.delete_outline),
+                        onPressed: () { Navigator.pop(sheetContext); _deleteCloudVersion(model, version); }),
+                    ]),
                   ));
                 },
               )),
@@ -203,6 +212,24 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
+  Future<void> _deleteCloudVersion(CloudModel model, CloudVersion version) async {
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      title: const Text('Delete this version?'),
+      content: Text('Delete only the selected version of ${model.name}? Other versions will remain.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete version'))],
+    ));
+    if (ok != true || !mounted) return;
+    setState(() => _cloudBusy = true);
+    try {
+      await _cloud.deleteVersion(model.name, version.id);
+      await _refreshCloud(showErrors: false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cloud version deleted.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Version delete failed: $e')));
+    } finally { if (mounted) setState(() => _cloudBusy = false); }
+  }
+
   Future<void> _deleteCloudModel(CloudModel model) async {
     final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
       title: const Text('Delete cloud model?'),
@@ -212,13 +239,15 @@ class _DashboardPageState extends State<DashboardPage> {
         FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
       ],
     ));
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    setState(() => _cloudBusy = true);
     try {
       await _cloud.deleteModel(model.key);
-      await _refreshCloud();
+      await _refreshCloud(showErrors: false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cloud model and its versions deleted.')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud delete failed: $e')));
-    }
+    } finally { if (mounted) setState(() => _cloudBusy = false); }
   }
 
   Future<Directory> _vault() async {
@@ -422,6 +451,7 @@ class _DashboardPageState extends State<DashboardPage> {
       trailing: _cloudConfigured ? const Chip(label: Text('Connected')) : const Chip(label: Text('Setup needed')),
     ),
     const SizedBox(height: 12),
+    if (_transferStatus != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_transferStatus!, style: const TextStyle(color: Color(0xFF48C7B5)))),
     Row(children: [
       Expanded(child: Text('${_cloudModels.length} server models', style: const TextStyle(fontWeight: FontWeight.w600))),
       IconButton(onPressed: _cloudConfigured && !_cloudLoading ? _refreshCloud : null, icon: const Icon(Icons.refresh), tooltip: 'Refresh cloud list'),
@@ -502,11 +532,35 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   );
 
+  Future<void> _checkWorkerEndpoint() async {
+    if (!_cloud.isConfigured || _workerChecking) {
+      if (mounted) setState(() => _workerStatus = 'Configure the Redmi storage server in Settings before checking its connection.');
+      return;
+    }
+    setState(() { _workerChecking = true; _workerStatus = 'Checking the self-hosted server…'; });
+    try {
+      await _cloud.testConnection();
+      if (mounted) setState(() => _workerStatus = 'Storage server is reachable and authenticated. GPU worker registration and inference are not implemented in this build.');
+    } catch (e) {
+      if (mounted) setState(() => _workerStatus = 'Server check failed: $e');
+    } finally { if (mounted) setState(() => _workerChecking = false); }
+  }
+
   Widget _workers() => ListView(padding: const EdgeInsets.all(18), children: [
-    const Text('GPU workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
-    const SizedBox(height: 6), Text('Connect compute you own or provision separately.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
+    const Text('Compute workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+    const SizedBox(height: 6), Text('Storage connectivity and compute are separate services.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
     const SizedBox(height: 18),
-    _card(Icons.memory, 'No workers connected', 'Worker registration, heartbeat, job queue and inference routing are not connected. This app does not include a hosted GPU.'),
+    _card(Icons.memory, 'GPU execution unavailable', 'This Redmi-only build has no GPU worker runtime, job queue or inference engine. Storage is not GPU compute.'),
+    const SizedBox(height: 12),
+    Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Server connectivity check', style: TextStyle(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 8), Text(_workerStatus), const SizedBox(height: 12),
+      SizedBox(width: double.infinity, child: FilledButton.icon(
+        onPressed: _workerChecking ? null : _checkWorkerEndpoint,
+        icon: _workerChecking ? const SizedBox(width: 16,height: 16,child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.network_check),
+        label: Text(_workerChecking ? 'Checking…' : 'Test server connection'),
+      )),
+    ]))),
   ]);
 
   Widget _settings() => ListView(padding: const EdgeInsets.all(18), children: [
@@ -514,8 +568,16 @@ class _DashboardPageState extends State<DashboardPage> {
     const SizedBox(height: 16),
     _card(Icons.phone_android, 'Storage location', 'App-private model_vault directory on this device.'),
     _cloudSettings(),
-    const SizedBox(height: 12), _card(Icons.code, 'GitHub', 'Repository integration is not connected.'),
-    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.3.0'),
+    const SizedBox(height: 12),
+    Card(child: ListTile(leading: const Icon(Icons.code, color: Color(0xFF48C7B5)), title: const Text('GitHub repository'),
+      subtitle: const Text('Open the AM Model Cloud source repository.'), trailing: const Icon(Icons.open_in_new),
+      onTap: () async {
+        final uri = Uri.parse('https://github.com/mukadamayyan04-afk/AM-Model-Cloud');
+        if (!await launchUrl(uri, mode: LaunchMode.externalApplication) && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open GitHub.')));
+        }
+      })),
+    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.4.0'),
   ]);
 
   Widget _metric(String label, String value, IconData icon) => Card(child: Padding(

@@ -43,6 +43,8 @@ jobs:
         run: flutter pub get
       - name: Analyze application source
         run: flutter analyze --no-fatal-infos lib
+      - name: Run unit tests
+        run: flutter test
       - name: Build Redmi-compatible arm64 debug APK
         run: flutter build apk --debug --target-platform android-arm64
       - name: Verify APK archive and signature
