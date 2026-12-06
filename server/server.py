@@ -158,7 +158,8 @@ def init_db(db_path):
           id TEXT PRIMARY KEY, name TEXT NOT NULL, format TEXT NOT NULL,
           size INTEGER NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
           file_path TEXT NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS idx_versions_name_created ON versions(name, created_at DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_versions_name_created_id ON versions(name, created_at DESC, id DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_versions_created_id ON versions(created_at DESC, id DESC)")
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "AMModelCloud/1.0"
@@ -212,19 +213,62 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/compute/status":
             self.send_json(200, compute_status()); return
         if parsed.path == "/api/models":
-            rows = self.db_rows("""SELECT v.*,(SELECT COUNT(*) FROM versions x WHERE x.name=v.name) AS version_count
-              FROM versions v WHERE v.created_at=(SELECT MAX(x.created_at) FROM versions x WHERE x.name=v.name)
-              ORDER BY v.name COLLATE NOCASE""")
+            query = parse_qs(parsed.query)
+            limit = max(1, min(100, int(query.get("limit", ["26"])[0])))
+            search = query.get("q", [""])[0].strip()
+            cursor = query.get("cursor", [""])[0]
+            where = ["r.rn=1"]; args = []
+            if search:
+                where.append("r.name LIKE ?"); args.append("%" + search.replace("%", "\\%").replace("_", "\\_") + "%")
+            if cursor:
+                try:
+                    marker = json.loads(__import__("base64").urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+                    last_name = str(marker["name"])
+                    where.append("(r.name COLLATE NOCASE > ? OR (r.name COLLATE NOCASE = ? AND r.name > ?))")
+                    args.extend([last_name, last_name, last_name])
+                except Exception as exc: raise ValueError("Invalid pagination cursor") from exc
+            args.append(limit + 1)
+            rows = self.db_rows("""WITH counts AS (
+              SELECT name,COUNT(*) AS version_count FROM versions GROUP BY name
+            ), ranked AS (
+              SELECT v.*,ROW_NUMBER() OVER(PARTITION BY name ORDER BY created_at DESC,id DESC) AS rn
+              FROM versions v
+            )
+            SELECT r.*,c.version_count FROM ranked r JOIN counts c ON c.name=r.name
+            WHERE """ + " AND ".join(where) + " ORDER BY r.name COLLATE NOCASE,r.name LIMIT ?", args)
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            next_cursor = None
+            if has_more and rows:
+                import base64
+                next_cursor = base64.urlsafe_b64encode(json.dumps({"name": rows[-1]["name"]}).encode()).decode().rstrip("=")
             self.send_json(200, {"models": [{
                 "id": r["name"], "name": r["name"], "format": r["format"], "size": r["size"],
                 "sha256": r["sha256"], "uploadedAt": r["created_at"], "versionCount": r["version_count"],
-                "latestVersionId": r["id"]} for r in rows]})
+                "latestVersionId": r["id"]} for r in rows],
+                "nextCursor": next_cursor, "hasMore": has_more, "pageSize": limit})
             return
         match = re.fullmatch(r"/api/models/([^/]+)/versions", parsed.path)
         if match:
-            name = unquote(match.group(1))
-            rows = self.db_rows("SELECT id,name,format,size,sha256,created_at FROM versions WHERE name=? ORDER BY created_at DESC", (name,))
-            self.send_json(200, {"versions": [{"id":r["id"],"name":r["name"],"format":r["format"],"size":r["size"],"sha256":r["sha256"],"createdAt":r["created_at"]} for r in rows]})
+            name = unquote(match.group(1)); query = parse_qs(parsed.query)
+            limit = max(1, min(100, int(query.get("limit", ["26"])[0])))
+            cursor = query.get("cursor", [""])[0]
+            condition = "name=?"; args = [name]
+            if cursor:
+                try:
+                    marker = json.loads(__import__("base64").urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+                    created_at, version_id = marker["createdAt"], marker["id"]
+                    condition += " AND (created_at < ? OR (created_at = ? AND id < ?))"
+                    args.extend([created_at, created_at, version_id])
+                except Exception as exc: raise ValueError("Invalid pagination cursor") from exc
+            rows = self.db_rows("SELECT id,name,format,size,sha256,created_at FROM versions WHERE " + condition + " ORDER BY created_at DESC,id DESC LIMIT ?", args + [limit + 1])
+            has_more = len(rows) > limit; rows = rows[:limit]
+            next_cursor = None
+            if has_more and rows:
+                import base64
+                next_cursor = base64.urlsafe_b64encode(json.dumps({"createdAt":rows[-1]["created_at"],"id":rows[-1]["id"]}).encode()).decode().rstrip("=")
+            self.send_json(200, {"versions": [{"id":r["id"],"name":r["name"],"format":r["format"],"size":r["size"],"sha256":r["sha256"],"createdAt":r["created_at"]} for r in rows],
+              "nextCursor":next_cursor,"hasMore":has_more,"pageSize":limit})
             return
         match = re.fullmatch(r"/api/models/([^/]+)/download", parsed.path)
         if match:
