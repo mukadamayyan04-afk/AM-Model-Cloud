@@ -33,7 +33,7 @@ jobs:
       - name: Allow local Termux HTTP server connections
         run: |
           python - <<'PY'
-          from pathlib import import Path
+          from pathlib import Path
           path = Path('android/app/src/main/AndroidManifest.xml')
           text = path.read_text()
           text = text.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application android:usesCleartextTraffic="true"', 1)
