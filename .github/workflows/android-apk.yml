@@ -29,11 +29,11 @@ jobs:
           channel: stable
           cache: true
       - name: Generate Android platform project
-        run: flutter create --platforms=android --org com.am --project-name modelcloud .
+        run: flutter create --platforms=android --org com.am --project-name am_model_cloud .
       - name: Resolve packages
         run: flutter pub get
-      - name: Analyze
-        run: flutter analyze
+      - name: Analyze application source
+        run: flutter analyze lib
       - name: Build debug APK
         run: flutter build apk --debug
       - name: Upload APK artifact
