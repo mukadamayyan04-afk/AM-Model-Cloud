@@ -61,6 +61,33 @@ jobs:
             --data-binary @"$RUNNER_TEMP/model.bin" > "$RUNNER_TEMP/upload2.json"
           curl -fsS http://127.0.0.1:18765/api/models -H "Authorization: Bearer $TOKEN" > "$RUNNER_TEMP/list.json"
           python -c "import json,pathlib; d=json.loads(pathlib.Path('$RUNNER_TEMP/list.json').read_text()); assert len(d['models'])==1 and d['models'][0]['versionCount']==2"
+          python - <<'PY'
+          import json, os, sqlite3, urllib.request, urllib.parse
+          db_path = os.path.join(os.environ['RUNNER_TEMP'], 'am-model-cloud-test', 'catalog.sqlite3')
+          with sqlite3.connect(db_path) as db:
+              for i in range(27):
+                  db.execute("INSERT INTO versions VALUES(?,?,?,?,?,?,?)",
+                    (f"page-test-{i:02d}", f"page-test-{i:02d}.gguf", "gguf", 1, "0"*64,
+                     f"2026-01-01T00:00:{i:02d}+00:00", "/tmp/not-downloaded"))
+          base = 'http://127.0.0.1:18765'
+          headers = {'Authorization': 'Bearer ' + open(os.path.expanduser('~/.am-model-cloud/server.json')).read()}
+          import pathlib
+          token = json.loads(pathlib.Path.home().joinpath('.am-model-cloud/server.json').read_text())['token']
+          headers = {'Authorization': 'Bearer ' + token}
+          def get(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req) as response: return json.loads(response.read())
+          first = get('/api/models?limit=26')
+          assert len(first['models']) == 26 and first['hasMore'] and first['nextCursor']
+          second = get('/api/models?limit=26&cursor=' + urllib.parse.quote(first['nextCursor']))
+          combined = first['models'] + second['models']
+          assert len(combined) == 28 and len({x['name'] for x in combined}) == 28
+          versions1 = get('/api/models/test-model.gguf/versions?limit=1')
+          versions2 = get('/api/models/test-model.gguf/versions?limit=1&cursor=' + urllib.parse.quote(versions1['nextCursor']))
+          assert len(versions1['versions']) == 1 and len(versions2['versions']) == 1
+          assert versions1['versions'][0]['id'] != versions2['versions'][0]['id']
+          print('Cursor pagination smoke test passed: 28 unique models and stable version cursor.')
+          PY
           curl -fsS http://127.0.0.1:18765/api/models/test-model.gguf/versions -H "Authorization: Bearer $TOKEN" > "$RUNNER_TEMP/versions.json"
           VERSION=$(python -c "import json,pathlib; print(json.loads(pathlib.Path('$RUNNER_TEMP/versions.json').read_text())['versions'][0]['id'])")
           curl -fsS "http://127.0.0.1:18765/api/models/test-model.gguf/download?version=$VERSION" \
