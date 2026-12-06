@@ -65,7 +65,7 @@ class _DashboardPageState extends State<DashboardPage> {
   final TextEditingController _githubRepoController = TextEditingController(text: 'mukadamayyan04-afk/AM-Model-Cloud');
   final TextEditingController _githubTokenController = TextEditingController();
   List<GitHubContentItem> _githubItems = [];
-  int _githubPage = 1;
+  int _githubPageNumber = 1;
   bool _githubHasMore = false, _githubLoadingMore = false;
   bool _githubConnected = false, _githubBusy = false;
   String _githubPath = '', _githubStatus = 'Connect a GitHub repository to browse and import files.';
@@ -148,7 +148,7 @@ class _DashboardPageState extends State<DashboardPage> {
     try {
       final page = await _github.listContentsPage(path: path, page: 1);
       if (mounted) setState(() {
-        _githubPath = path; _githubPage = 1; _githubItems = page.items; _githubHasMore = page.hasMore;
+        _githubPath = path; _githubPageNumber = 1; _githubItems = page.items; _githubHasMore = page.hasMore;
         _githubConnected = true;
         _githubStatus = page.items.isEmpty ? 'This folder is empty.' : '${page.items.length} item(s) loaded.';
       });
@@ -163,10 +163,10 @@ class _DashboardPageState extends State<DashboardPage> {
     if (_githubLoadingMore || !_githubHasMore) return;
     setState(() => _githubLoadingMore = true);
     try {
-      final next = _githubPage + 1;
+      final next = _githubPageNumber + 1;
       final page = await _github.listContentsPage(path: _githubPath, page: next);
       if (mounted) setState(() {
-        _githubPage = next; _githubHasMore = page.hasMore;
+        _githubPageNumber = next; _githubHasMore = page.hasMore;
         _githubItems = [..._githubItems, ...page.items]..sort((a,b) => a.type == b.type ? a.name.toLowerCase().compareTo(b.name.toLowerCase()) : (a.type == 'dir' ? -1 : 1));
       });
     } catch (e) {
