@@ -803,7 +803,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!_cloud.isConfigured || _computeBusy || (_computeModelName ?? '').isEmpty) return;
     setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Starting Vulkan model worker…'; });
     try {
-      final result = await _cloud.startCompute(_computeModelName!);
+      final result = await _cloud.startCompute(_computeModelName!, onStatus: (status) { if (mounted) setState(() => _workerStatus = 'Background job: $status…'); });
       final status = await _cloud.getComputeStatus();
       if (mounted) setState(() {
         _computeRuntimeInfo = status;
@@ -841,7 +841,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!_cloud.isConfigured || _computeBusy) return;
     setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Running a real local inference request…'; });
     try {
-      final result = await _cloud.runComputeInference(_computePromptController.text);
+      final result = await _cloud.runComputeInference(_computePromptController.text, onStatus: (status) { if (mounted) setState(() => _workerStatus = 'Inference job: $status…'); });
       final status = await _cloud.getComputeStatus();
       if (mounted) setState(() {
         _computeAnswer = result['answer']?.toString() ?? '';
