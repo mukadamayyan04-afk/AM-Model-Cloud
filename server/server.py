@@ -16,7 +16,7 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 def safe_name(value):
-    name = Path(value.replace("\\\\", "/")).name.strip()
+    name = Path(value.replace(chr(92), "/")).name.strip()
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip(" .")
     if not name or name in {".", ".."}: raise ValueError("Invalid model name")
     return name[:180]
