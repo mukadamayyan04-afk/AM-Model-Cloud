@@ -1,7 +1,7 @@
 name: am_model_cloud
 description: Android-first AI model library and worker manager.
 publish_to: "none"
-version: 0.3.1+4
+version: 0.3.2+5
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
