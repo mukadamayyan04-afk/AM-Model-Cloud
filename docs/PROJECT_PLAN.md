@@ -1,41 +1,39 @@
 # AM Model Cloud — Implementation Plan
 
-## Phase 1: Android foundation
-- Flutter application shell and dashboard
-- Model library, worker and settings navigation
-- Android debug APK workflow
+## Phase 1: Redmi-hosted server foundation
+- [x] Python standard-library API server for Termux
+- [x] Bearer-token authentication with first-run random token
+- [x] Local health endpoint and server-side storage directory
+- [x] SQLite catalog and safe model-name handling
+- [x] Android app client connection fields stored in Android secure storage
+- [ ] Install Termux/Python and start the server on the Redmi
+- [ ] Connect the Android app to http://127.0.0.1:8765 and verify on-device
 
-## Phase 2: On-device model vault (implemented)
-- Import supported model files through Android's system file picker
-- Copy files into app-private persistent storage
-- Persist model metadata across app restarts
-- Calculate and display SHA-256 integrity checksums
-- Display model count and on-device storage usage
-- Remove stored copies with confirmation
+## Phase 2: On-device model vault
+- [x] Import supported model files through Android system picker
+- [x] Copy files into app-private persistent storage
+- [x] Persist metadata across app restarts
+- [x] Calculate and display SHA-256 integrity checksums
+- [x] Display model count and on-device storage usage
+- [x] Remove stored copies with confirmation
 
-## Phase 3: Cloud object storage (client and Worker source committed; deployment required)
-- Cloudflare R2 private bucket integration
-- Worker gateway issues short-lived signed upload/download URLs
-- R2 credentials stay in Worker secrets, never inside the APK
-- Android app stores the app gateway token in secure storage
-- List, upload, download, and delete cloud model objects
-- First version supports single-request uploads up to 5 GB; multipart/resumable transfer is future work
-- Cloud account, bucket, Worker deployment and secrets must be configured by the account owner
+## Phase 3: Self-hosted model storage and versioning
+- [x] Upload model files from app to the Redmi Termux server
+- [x] Store files on Redmi local storage, not Cloudflare R2
+- [x] Calculate SHA-256 while receiving each upload
+- [x] Preserve immutable versions when the same filename is uploaded again
+- [x] List latest model versions and version counts in the app
+- [x] Download the latest version and delete all versions
+- [x] Add Android cleartext allowance for localhost/private-LAN HTTP in CI-generated manifest
+- [ ] Add in-app version-history selection and individual-version deletion
+- [ ] Verify real upload/download using a test model on the Redmi
 
-## Phase 4: Worker control plane (not yet implemented)
-- Worker registration and revocable per-worker credentials
-- Heartbeat, health, capacity, and availability
-- Job queue, cancellation, retries, and logs
-- Distinguish configured workers from actually available GPU compute
-
-## Phase 5: Build and release
-- Android debug APK workflow
-- Release signing through GitHub Actions secrets
-- Durable release asset links
-
-## Constraints
-- Local vault files remain on the device until explicitly uploaded.
-- Cloud storage is not GPU compute or model inference.
-- R2's free allowance is limited and usage beyond the included quota may cost money.
+## Important limitations and security
+- The Redmi is both server and storage; Termux must remain running while the app uses it.
+- Android battery management may stop background work. This is not guaranteed 24/7 hosting.
+- Default server binding is 127.0.0.1 (same phone only). LAN mode is optional and should be used only on a trusted private Wi-Fi.
+- Do not expose the plain-HTTP server directly to the public internet. Remote access requires a properly authenticated HTTPS/VPN layer.
+- Phone storage is finite; large model files may fill it. Keep independent backups.
+- This is model storage/versioning, not GPU compute or inference.
 - GitHub Actions runners are temporary CI machines, not persistent GPU hosting.
-- Never commit API keys, signing keys, passwords, R2 credentials, or private model files.
+- Never commit server tokens, passwords, private model files, or signing keys.
