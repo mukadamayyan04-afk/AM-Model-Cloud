@@ -159,6 +159,50 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
+  Future<void> _showVersions(CloudModel model) async {
+    try {
+      final versions = await _cloud.listVersions(model.name);
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context, isScrollControlled: true, showDragHandle: true,
+        builder: (sheetContext) => SafeArea(child: SizedBox(
+          height: MediaQuery.of(sheetContext).size.height * .65,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${model.name} • ${versions.length} versions', style: Theme.of(sheetContext).textTheme.titleLarge),
+              const SizedBox(height: 12),
+              Expanded(child: versions.isEmpty ? const Center(child: Text('No versions found.')) : ListView.builder(
+                itemCount: versions.length,
+                itemBuilder: (context, index) {
+                  final version = versions[index];
+                  return Card(child: ListTile(
+                    title: Text(version.createdAt, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('${formatBytes(version.size)} • SHA-256 ${version.sha256.substring(0, 12)}…'),
+                    trailing: IconButton(
+                      tooltip: 'Download this version',
+                      icon: const Icon(Icons.download_outlined),
+                      onPressed: _cloudBusy ? null : () {
+                        Navigator.pop(sheetContext);
+                        _downloadCloudModel(CloudModel(
+                          key: model.key, name: model.name, size: version.size,
+                          uploadedAt: version.createdAt, versionCount: model.versionCount,
+                          latestVersionId: version.id,
+                        ));
+                      },
+                    ),
+                  ));
+                },
+              )),
+            ]),
+          ),
+        )),
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load version history: $e')));
+    }
+  }
+
   Future<void> _deleteCloudModel(CloudModel model) async {
     final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
       title: const Text('Delete cloud model?'),
@@ -379,7 +423,7 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
     const SizedBox(height: 12),
     Row(children: [
-      Expanded(child: Text('${_cloudModels.length} cloud objects', style: const TextStyle(fontWeight: FontWeight.w600))),
+      Expanded(child: Text('${_cloudModels.length} server models', style: const TextStyle(fontWeight: FontWeight.w600))),
       IconButton(onPressed: _cloudConfigured && !_cloudLoading ? _refreshCloud : null, icon: const Icon(Icons.refresh), tooltip: 'Refresh cloud list'),
     ]),
     if (!_cloudConfigured)
@@ -396,11 +440,13 @@ class _DashboardPageState extends State<DashboardPage> {
         trailing: PopupMenuButton<String>(
           onSelected: (action) {
             if (action == 'download') _downloadCloudModel(model);
+            if (action == 'versions') _showVersions(model);
             if (action == 'delete') _deleteCloudModel(model);
           },
           itemBuilder: (context) => const [
-            PopupMenuItem(value: 'download', child: Text('Download to device')),
-            PopupMenuItem(value: 'delete', child: Text('Delete from cloud')),
+            PopupMenuItem(value: 'download', child: Text('Download latest version')),
+            PopupMenuItem(value: 'versions', child: Text('Version history')),
+            PopupMenuItem(value: 'delete', child: Text('Delete all versions')),
           ],
         ),
       ))),
@@ -419,13 +465,13 @@ class _DashboardPageState extends State<DashboardPage> {
           Text('Self-hosted server', style: TextStyle(fontWeight: FontWeight.w700)),
         ]),
         const SizedBox(height: 8),
-        Text('Enter the deployed Worker HTTPS URL and private app token. The token is stored using Android secure storage.',
+        Text('Enter the URL of the Python server running in Termux and its private access token. The token is stored using Android secure storage.',
           style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12)),
         const SizedBox(height: 12),
         TextField(
           controller: _workerUrlController,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(labelText: 'Server URL', hintText: 'https://127.0.0.1:8765', border: OutlineInputBorder()),
+          decoration: const InputDecoration(labelText: 'Server URL', hintText: 'http://127.0.0.1:8765', border: OutlineInputBorder()),
         ),
         const SizedBox(height: 10),
         TextField(
@@ -450,7 +496,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 _cloudTokenController.clear();
               });
             },
-            child: const Text('Disconnect cloud'),
+            child: const Text('Disconnect server'),
           )),
       ]),
     ),
