@@ -149,7 +149,7 @@ class _DashboardPageState extends State<DashboardPage> {
       if (mounted) setState(() {
         _githubPath = path; _githubPage = 1; _githubItems = page.items; _githubHasMore = page.hasMore;
         _githubConnected = true;
-        _githubStatus = items.isEmpty ? 'This folder is empty.' : '${items.length} item(s) loaded.';
+        _githubStatus = page.items.isEmpty ? 'This folder is empty.' : '${page.items.length} item(s) loaded.';
       });
     } catch (e) {
       if (mounted) setState(() => _githubStatus = 'Could not browse repository: $e');
