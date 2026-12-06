@@ -791,6 +791,17 @@ class _DashboardPageState extends State<DashboardPage> {
     } finally { if (mounted) setState(() => _computeBusy = false); }
   }
 
+  Future<void> _retryComputeJob() async {
+    if (_computeBusy || _cloud.lastFailedJobId == null) return;
+    setState(() { _computeBusy = true; _workerStatus = 'Retrying the failed background job…'; });
+    try {
+      final result = await _cloud.retryLastFailedJob();
+      final status = await _cloud.getComputeStatus();
+      if (mounted) setState(() { _computeRuntimeInfo = status; if (result['answer'] != null) _computeAnswer = result['answer'].toString(); _workerStatus = 'Background job completed successfully.'; });
+    } catch (e) { if (mounted) setState(() => _workerStatus = 'Retry failed: $e'); }
+    finally { if (mounted) setState(() => _computeBusy = false); }
+  }
+
   Future<void> _stopComputeWorker() async {
     if (!_cloud.isConfigured || _computeBusy) return;
     setState(() => _computeBusy = true);
@@ -850,6 +861,7 @@ class _DashboardPageState extends State<DashboardPage> {
       Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('Self-hosted compute controls', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8), Text(_workerStatus),
+        if (_cloud.lastFailedJobId != null) Padding(padding: const EdgeInsets.only(top: 8), child: SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _computeBusy ? null : _retryComputeJob, icon: const Icon(Icons.refresh), label: const Text('Retry failed background job')))),
         const SizedBox(height: 10),
         SizedBox(width: double.infinity, child: OutlinedButton.icon(
           onPressed: _workerChecking ? null : _checkWorkerEndpoint,
