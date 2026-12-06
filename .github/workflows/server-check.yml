@@ -16,8 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile Python server
-        run: python -m py_compile server/server.py server/job_queue.py
+      - name: Compile Python server and test persistent queue
+        run: |
+          python -m py_compile server/server.py server/job_queue.py
           PYTHONPATH=server python - <<'PY'
           import tempfile, time
           from pathlib import Path
@@ -26,11 +27,12 @@ jobs:
               queue = BackgroundJobQueue(Path(folder) / 'jobs.sqlite3', lambda kind, payload: {'accepted': payload['value']})
               job_id = queue.enqueue('test', {'value': 26})
               deadline = time.time() + 8
+              job = None
               while time.time() < deadline:
                   job = queue.get(job_id)
                   if job and job['status'] == 'completed': break
                   time.sleep(0.1)
-              assert job['status'] == 'completed' and job['result']['accepted'] == 26
+              assert job and job['status'] == 'completed' and job['result']['accepted'] == 26
               queue.stop()
           print('Persistent SQLite queue smoke test passed.')
           PY
