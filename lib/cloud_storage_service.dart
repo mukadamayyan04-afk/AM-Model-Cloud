@@ -11,6 +11,13 @@ class CloudModel {
     uploadedAt:j['uploadedAt'] as String,versionCount:(j['versionCount'] as num).toInt(),
     latestVersionId:j['latestVersionId'] as String);
 }
+class CloudVersion {
+  const CloudVersion({required this.id,required this.size,required this.sha256,required this.createdAt});
+  final String id,sha256,createdAt;
+  final int size;
+  factory CloudVersion.fromJson(Map<String,dynamic> j)=>CloudVersion(
+    id:j['id'] as String,size:(j['size'] as num).toInt(),sha256:j['sha256'] as String,createdAt:j['createdAt'] as String);
+}
 class CloudStorageService {
   CloudStorageService({Dio? dio}):_dio=dio??Dio();
   static const _secure=FlutterSecureStorage();
@@ -61,6 +68,12 @@ class CloudStorageService {
         contentType:'application/octet-stream',validateStatus:(s)=>s!=null&&s>=200&&s<300),
       onSendProgress:(sent,total){});
     if(response.statusCode!=201) throw Exception('Server upload failed (' + response.statusCode.toString() + ').');
+  }
+  Future<List<CloudVersion>> listVersions(String name) async {
+    final uri=_uri('/api/models/' + Uri.encodeComponent(name) + '/versions');
+    final r=await _dio.getUri(uri,options:_auth);
+    final rows=r.data['versions'] as List<dynamic>? ?? [];
+    return rows.map((e)=>CloudVersion.fromJson(e as Map<String,dynamic>)).toList();
   }
   Future<void> downloadFile(CloudModel model,String destinationPath) async {
     final uri=_uri('/api/models/' + Uri.encodeComponent(model.name) + '/download')
