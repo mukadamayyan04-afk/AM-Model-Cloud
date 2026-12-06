@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-hosted AM Model Cloud storage API. Python standard library only."""
 from __future__ import annotations
-import argparse, hashlib, hmac, json, re, secrets, sqlite3, uuid
+import argparse, hashlib, hmac, json, re, secrets, shutil, sqlite3, uuid, platform
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -83,6 +83,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "service": "AM Model Cloud self-hosted", "storage": "local"})
             return
         if not self.authorized(): return
+        if parsed.path == "/api/system/status":
+            usage = shutil.disk_usage(self.data_dir)
+            llama_server = shutil.which("llama-server")
+            vulkan_info = shutil.which("vulkaninfo")
+            self.send_json(200, {
+                "device": {"platform": platform.system(), "architecture": platform.machine()},
+                "storage": {"totalBytes": usage.total, "usedBytes": usage.used, "freeBytes": usage.free},
+                "compute": {
+                    "llamaServerInstalled": bool(llama_server),
+                    "vulkanProbeInstalled": bool(vulkan_info),
+                    "gpuReady": False,
+                    "status": "runtime_not_configured" if not llama_server else "runtime_detected_gpu_not_verified",
+                    "message": "A llama.cpp runtime or Vulkan utility being installed does not prove GPU inference is active. A compatible Vulkan build and a real inference test are still required."
+                }
+            })
+            return
         if parsed.path == "/api/models":
             rows = self.db_rows("""SELECT v.*,(SELECT COUNT(*) FROM versions x WHERE x.name=v.name) AS version_count
               FROM versions v WHERE v.created_at=(SELECT MAX(x.created_at) FROM versions x WHERE x.name=v.name)
