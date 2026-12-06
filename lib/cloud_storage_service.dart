@@ -21,6 +21,12 @@ class CloudVersion {
     id:j['id'] as String,format:j['format'] as String,size:(j['size'] as num).toInt(),
     sha256:j['sha256'] as String,createdAt:j['createdAt'] as String);
 }
+class CloudPage<T> {
+  const CloudPage({required this.items, required this.nextCursor, required this.hasMore});
+  final List<T> items;
+  final String? nextCursor;
+  final bool hasMore;
+}
 class CloudStorageService {
   CloudStorageService({Dio? dio}):_dio=dio??Dio();
   static const _secure=FlutterSecureStorage();
@@ -77,11 +83,16 @@ class CloudStorageService {
       options:Options(headers:{'Authorization':'Bearer $_token'},receiveTimeout:const Duration(seconds:130),sendTimeout:const Duration(seconds:15)));
     return Map<String,dynamic>.from(r.data as Map);
   }
-  Future<List<CloudModel>> listModels() async {
-    final r=await _dio.getUri(_uri('/api/models'),options:_auth);
+  Future<CloudPage<CloudModel>> listModelsPage({String? cursor, String? search}) async {
+    final params=<String,dynamic>{'limit':26};
+    if(cursor!=null&&cursor.isNotEmpty) params['cursor']=cursor;
+    if(search!=null&&search.trim().isNotEmpty) params['q']=search.trim();
+    final r=await _dio.getUri(_uri('/api/models').replace(queryParameters:params),options:_auth);
     final rows=r.data['models'] as List<dynamic>? ?? [];
-    return rows.map((e)=>CloudModel.fromJson(e as Map<String,dynamic>)).toList();
+    return CloudPage(items:rows.map((e)=>CloudModel.fromJson(e as Map<String,dynamic>)).toList(),
+      nextCursor:r.data['nextCursor'] as String?,hasMore:r.data['hasMore']==true);
   }
+  Future<List<CloudModel>> listModels() async => (await listModelsPage()).items;
   Future<void> uploadFile(File file,{required String name, void Function(int sent,int total)? onProgress}) async {
     final size=await file.length();
     final format=name.contains('.')?name.split('.').last.toLowerCase():'unknown';
@@ -92,12 +103,15 @@ class CloudStorageService {
       onSendProgress:onProgress);
     if(response.statusCode!=201) throw Exception('Server upload failed (' + response.statusCode.toString() + ').');
   }
-  Future<List<CloudVersion>> listVersions(String name) async {
-    final uri=_uri('/api/models/' + Uri.encodeComponent(name) + '/versions');
+  Future<CloudPage<CloudVersion>> listVersionsPage(String name,{String? cursor}) async {
+    final uri=_uri('/api/models/' + Uri.encodeComponent(name) + '/versions')
+      .replace(queryParameters:{'limit':'26',if(cursor!=null&&cursor.isNotEmpty)'cursor':cursor});
     final r=await _dio.getUri(uri,options:_auth);
     final rows=r.data['versions'] as List<dynamic>? ?? [];
-    return rows.map((e)=>CloudVersion.fromJson(e as Map<String,dynamic>)).toList();
+    return CloudPage(items:rows.map((e)=>CloudVersion.fromJson(e as Map<String,dynamic>)).toList(),
+      nextCursor:r.data['nextCursor'] as String?,hasMore:r.data['hasMore']==true);
   }
+  Future<List<CloudVersion>> listVersions(String name) async => (await listVersionsPage(name)).items;
   Future<void> downloadFile(CloudModel model,String destinationPath) async {
     final uri=_uri('/api/models/' + Uri.encodeComponent(model.name) + '/download')
       .replace(queryParameters:{'version':model.latestVersionId});
