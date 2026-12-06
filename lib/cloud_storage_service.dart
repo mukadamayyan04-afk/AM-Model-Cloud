@@ -60,14 +60,14 @@ class CloudStorageService {
         'Content-Length':size,'X-Model-Name':name,'X-Model-Format':format},
         contentType:'application/octet-stream',validateStatus:(s)=>s!=null&&s>=200&&s<300),
       onSendProgress:(sent,total){});
-    if(response.statusCode!=201) throw Exception('Server upload failed (\${response.statusCode}).');
+    if(response.statusCode!=201) throw Exception('Server upload failed (' + response.statusCode.toString() + ').');
   }
   Future<void> downloadFile(CloudModel model,String destinationPath) async {
-    final uri=_uri('/api/models/\${Uri.encodeComponent(model.name)}/download')
+    final uri=_uri('/api/models/' + Uri.encodeComponent(model.name) + '/download')
       .replace(queryParameters:{'version':model.latestVersionId});
     await _dio.downloadUri(uri,destinationPath,options:_auth);
   }
   Future<void> deleteModel(String key) async {
-    await _dio.deleteUri(_uri('/api/models/\${Uri.encodeComponent(key)}'),options:_auth);
+    await _dio.deleteUri(_uri('/api/models/' + Uri.encodeComponent(key)),options:_auth);
   }
 }
