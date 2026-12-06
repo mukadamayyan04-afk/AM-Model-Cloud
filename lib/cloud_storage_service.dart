@@ -1,154 +1,73 @@
-import 'dart:convert';
 import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 
 class CloudModel {
-  const CloudModel({required this.key, required this.name, required this.size, required this.uploadedAt});
-  final String key;
-  final String name;
-  final int size;
-  final String uploadedAt;
-
-  factory CloudModel.fromJson(Map<String, dynamic> json) => CloudModel(
-    key: json['key'] as String,
-    name: json['name'] as String,
-    size: (json['size'] as num).toInt(),
-    uploadedAt: json['uploadedAt'] as String,
-  );
+  const CloudModel({required this.key,required this.name,required this.size,required this.uploadedAt,required this.versionCount,required this.latestVersionId});
+  final String key,name,uploadedAt,latestVersionId;
+  final int size,versionCount;
+  factory CloudModel.fromJson(Map<String,dynamic> j)=>CloudModel(
+    key:j['id'] as String,name:j['name'] as String,size:(j['size'] as num).toInt(),
+    uploadedAt:j['uploadedAt'] as String,versionCount:(j['versionCount'] as num).toInt(),
+    latestVersionId:j['latestVersionId'] as String);
 }
-
 class CloudStorageService {
-  CloudStorageService({Dio? dio}) : _dio = dio ?? Dio();
-
-  static const _secure = FlutterSecureStorage();
-  static const _urlKey = 'am_cloud_worker_url';
-  static const _tokenKey = 'am_cloud_access_token';
+  CloudStorageService({Dio? dio}):_dio=dio??Dio();
+  static const _secure=FlutterSecureStorage();
+  static const _urlKey='am_cloud_worker_url',_tokenKey='am_cloud_access_token';
   final Dio _dio;
-
-  String? baseUrl;
-  String? _token;
-
-  bool get isConfigured => (baseUrl ?? '').isNotEmpty && (_token ?? '').isNotEmpty;
+  String? baseUrl,_token;
+  bool get isConfigured=>(baseUrl??'').isNotEmpty&&(_token??'').isNotEmpty;
+  Options get _auth=>Options(headers:{'Authorization':'Bearer $_token'});
+  Uri _uri(String path)=>Uri.parse('$baseUrl$path');
 
   Future<void> loadConfig() async {
-    baseUrl = (await _secure.read(key: _urlKey))?.trim().replaceFirst(RegExp(r'/+$'), '');
-    _token = await _secure.read(key: _tokenKey);
+    baseUrl=(await _secure.read(key:_urlKey))?.trim().replaceFirst(RegExp(r'/+$'),'');
+    _token=await _secure.read(key:_tokenKey);
   }
-
-  Future<void> saveConfig({required String workerUrl, required String token}) async {
-    final normalized = workerUrl.trim().replaceFirst(RegExp(r'/+$'), '');
-    final uri = Uri.tryParse(normalized);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
-      throw Exception('Worker URL must be a valid HTTPS URL.');
+  Future<void> saveConfig({required String workerUrl,required String token}) async {
+    final normalized=workerUrl.trim().replaceFirst(RegExp(r'/+$'),'');
+    final uri=Uri.tryParse(normalized);
+    final localHttp=uri!=null&&uri.scheme=='http'&&
+      (uri.host=='127.0.0.1'||uri.host=='localhost'||uri.host.startsWith('192.168.')||uri.host.startsWith('10.')||uri.host.startsWith('172.'));
+    if(uri==null||uri.host.isEmpty||!(uri.scheme=='https'||localHttp)) {
+      throw Exception('Use HTTPS, or HTTP only for localhost/private LAN addresses.');
     }
-    if (token.trim().length < 24) {
-      throw Exception('Access token looks too short. Use a long random token.');
-    }
-    await _secure.write(key: _urlKey, value: normalized);
-    await _secure.write(key: _tokenKey, value: token.trim());
-    baseUrl = normalized;
-    _token = token.trim();
+    if(token.trim().length<32) throw Exception('Server token must be at least 32 characters.');
+    await _secure.write(key:_urlKey,value:normalized);
+    await _secure.write(key:_tokenKey,value:token.trim());
+    baseUrl=normalized;_token=token.trim();
   }
-
   Future<void> clearConfig() async {
-    await _secure.delete(key: _urlKey);
-    await _secure.delete(key: _tokenKey);
-    baseUrl = null;
-    _token = null;
+    await _secure.delete(key:_urlKey);await _secure.delete(key:_tokenKey);
+    baseUrl=null;_token=null;
   }
-
-  Map<String, String> get _headers => {
-    'Authorization': 'Bearer $_token',
-    'Content-Type': 'application/json',
-  };
-
-  Uri _uri(String path, [Map<String, String>? query]) {
-    if (!isConfigured) throw Exception('Cloud storage is not configured.');
-    return Uri.parse('$baseUrl$path').replace(queryParameters: query);
-  }
-
-  Future<Map<String, dynamic>> _get(String path, [Map<String, String>? query]) async {
-    final response = await http.get(_uri(path, query), headers: _headers).timeout(const Duration(seconds: 30));
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(body['error'] ?? 'Cloud request failed (${response.statusCode}).');
-    }
-    return body;
-  }
-
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> data) async {
-    final response = await http.post(_uri(path), headers: _headers, body: jsonEncode(data))
-      .timeout(const Duration(seconds: 30));
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(body['error'] ?? 'Cloud request failed (${response.statusCode}).');
-    }
-    return body;
-  }
-
   Future<void> testConnection() async {
-    final response = await http.get(_uri('/health')).timeout(const Duration(seconds: 20));
-    if (response.statusCode != 200) throw Exception('Worker health check failed (${response.statusCode}).');
+    final r=await _dio.getUri(_uri('/health'));
+    if(r.statusCode!=200||(r.data is! Map)||r.data['ok']!=true) throw Exception('Self-hosted server health check failed.');
     await listModels();
   }
-
   Future<List<CloudModel>> listModels() async {
-    final body = await _get('/api/models');
-    final rows = body['models'] as List<dynamic>? ?? [];
-    return rows.map((item) => CloudModel.fromJson(item as Map<String, dynamic>)).toList();
+    final r=await _dio.getUri(_uri('/api/models'),options:_auth);
+    final rows=r.data['models'] as List<dynamic>? ?? [];
+    return rows.map((e)=>CloudModel.fromJson(e as Map<String,dynamic>)).toList();
   }
-
-  Future<void> uploadFile(File file, {required String name}) async {
-    final size = await file.length();
-    final extension = name.contains('.') ? name.split('.').last.toLowerCase() : 'bin';
-    final contentType = switch (extension) {
-      'gguf' => 'application/octet-stream',
-      'onnx' => 'application/octet-stream',
-      'safetensors' => 'application/octet-stream',
-      'tflite' => 'application/octet-stream',
-      _ => 'application/octet-stream',
-    };
-    final init = await _post('/api/upload-url', {
-      'name': name,
-      'contentType': contentType,
-      'size': size,
-    });
-    final uploadUrl = init['uploadUrl'] as String;
-    final response = await _dio.put<void>(
-      uploadUrl,
-      data: file.openRead(),
-      options: Options(
-        headers: {
-          Headers.contentTypeHeader: contentType,
-          Headers.contentLengthHeader: size,
-        },
-        responseType: ResponseType.plain,
-        validateStatus: (status) => status != null && status >= 200 && status < 300,
-      ),
-      onSendProgress: (sent, total) {},
-    );
-    if (response.statusCode == null || response.statusCode! < 200 || response.statusCode! >= 300) {
-      throw Exception('Cloud upload failed (${response.statusCode}).');
-    }
+  Future<void> uploadFile(File file,{required String name}) async {
+    final size=await file.length();
+    final format=name.contains('.')?name.split('.').last.toLowerCase():'unknown';
+    final response=await _dio.putUri(_uri('/api/models'),data:file.openRead(),
+      options:Options(headers:{'Authorization':'Bearer $_token','Content-Type':'application/octet-stream',
+        'Content-Length':size,'X-Model-Name':name,'X-Model-Format':format},
+        contentType:'application/octet-stream',validateStatus:(s)=>s!=null&&s>=200&&s<300),
+      onSendProgress:(sent,total){});
+    if(response.statusCode!=201) throw Exception('Server upload failed (\${response.statusCode}).');
   }
-
-  Future<void> downloadFile(CloudModel model, String destinationPath) async {
-    final body = await _get('/api/download-url', {'key': model.key});
-    final downloadUrl = body['downloadUrl'] as String;
-    await _dio.download(
-      downloadUrl,
-      destinationPath,
-      options: Options(
-        followRedirects: true,
-        validateStatus: (status) => status != null && status >= 200 && status < 300,
-      ),
-    );
+  Future<void> downloadFile(CloudModel model,String destinationPath) async {
+    final uri=_uri('/api/models/\${Uri.encodeComponent(model.name)}/download')
+      .replace(queryParameters:{'version':model.latestVersionId});
+    await _dio.downloadUri(uri,destinationPath,options:_auth);
   }
-
   Future<void> deleteModel(String key) async {
-    await _post('/api/delete', {'key': key});
+    await _dio.deleteUri(_uri('/api/models/\${Uri.encodeComponent(key)}'),options:_auth);
   }
 }
