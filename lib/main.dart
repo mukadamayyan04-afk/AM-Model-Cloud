@@ -146,7 +146,7 @@ class _DashboardPageState extends State<DashboardPage> {
     if (!_github.isConnected) return;
     setState(() => _githubBusy = true);
     try {
-      final page = await _github.listContentsPage(path: path, page: 1);
+      final page = await _github.listContentsPage(path: path, page: 1, refresh: true);
       if (mounted) setState(() {
         _githubPath = path; _githubPageNumber = 1; _githubItems = page.items; _githubHasMore = page.hasMore;
         _githubConnected = true;
