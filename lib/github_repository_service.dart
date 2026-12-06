@@ -26,6 +26,7 @@ class GitHubRepositoryService {
   static const _tokenKey='am_github_pat',_repoKey='am_github_repo';
   final Dio _dio;
   String? _token,repository;
+  final Map<String,List<GitHubContentItem>> _directoryCache = {};
   bool get isConnected=>(repository??'').isNotEmpty;
   Options get _auth=>Options(headers: _token==null||_token!.isEmpty?{}:{'Authorization':'Bearer $_token'});
   Future<void> loadConfig() async {
@@ -44,26 +45,36 @@ class GitHubRepositoryService {
     final response=await _dio.get('/repos/$clean',options:_auth);
     if(response.statusCode!=200) throw Exception('GitHub repository could not be accessed.');
     repository=clean;
+    _directoryCache.clear();
     await _secure.write(key:_repoKey,value:clean);
   }
   Future<void> disconnect() async {
     await _secure.delete(key:_tokenKey);await _secure.delete(key:_repoKey);
-    _token=null;repository=null;
+    _token=null;repository=null;_directoryCache.clear();
   }
-  Future<GitHubContentPage> listContentsPage({String path='', int page=1}) async {
+  Future<GitHubContentPage> listContentsPage({String path='', int page=1, bool refresh=false}) async {
     final repo=repository;
     if(repo==null) throw Exception('Connect a GitHub repository first.');
-    final parts=repo.split('/');
-    final encoded=path.trim().isEmpty?'': '/'+path.split('/').map(Uri.encodeComponent).join('/');
-    final response=await _dio.get('/repos/${parts[0]}/${parts[1]}/contents$encoded',
-      queryParameters:{'per_page':100,'page':page},options:_auth);
-    final data=response.data;
-    final rows=data is List?data:(data is Map?[data]:[]);
-    final items=rows.map((e)=>GitHubContentItem.fromJson(Map<String,dynamic>.from(e as Map))).toList()
-      ..sort((a,b)=>a.type==b.type?(a.name.toLowerCase().compareTo(b.name.toLowerCase())):(a.type=='dir'?-1:1));
-    return GitHubContentPage(items:items,hasMore:items.length==100);
+    final cacheKey='$repo:$path';
+    var all=_directoryCache[cacheKey];
+    if(all==null||refresh) {
+      final parts=repo.split('/');
+      final encoded=path.trim().isEmpty?'': '/'+path.split('/').map(Uri.encodeComponent).join('/');
+      final response=await _dio.get('/repos/${parts[0]}/${parts[1]}/contents$encoded',options:_auth);
+      final data=response.data;
+      final rows=data is List?data:(data is Map?[data]:[]);
+      all=rows.map((e)=>GitHubContentItem.fromJson(Map<String,dynamic>.from(e as Map))).toList()
+        ..sort((a,b)=>a.type==b.type?a.name.toLowerCase().compareTo(b.name.toLowerCase()):(a.type=='dir'?-1:1));
+      _directoryCache[cacheKey]=all;
+    }
+    const pageSize=26;
+    final start=(page-1)*pageSize;
+    if(start>=all.length) return const GitHubContentPage(items:[],hasMore:false);
+    final end=(start+pageSize)<all.length?(start+pageSize):all.length;
+    return GitHubContentPage(items:all.sublist(start,end),hasMore:end<all.length);
   }
   Future<List<GitHubContentItem>> listContents({String path=''}) async => (await listContentsPage(path:path)).items;
+
   Future<void> downloadFile(GitHubContentItem item,String destination) async {
     if(item.type!='file'||item.downloadUrl.isEmpty) throw Exception('This item is not a downloadable file.');
     if(item.size>100*1024*1024) throw Exception('GitHub repository files over 100 MB are not supported. Use a GitHub Release asset or Git LFS.');
