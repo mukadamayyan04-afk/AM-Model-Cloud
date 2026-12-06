@@ -61,6 +61,22 @@ class CloudStorageService {
     final r=await _dio.getUri(_uri('/api/system/status'),options:_auth);
     return Map<String,dynamic>.from(r.data as Map);
   }
+  Future<Map<String,dynamic>> getComputeStatus() async {
+    final r=await _dio.getUri(_uri('/api/compute/status'),options:_auth);
+    return Map<String,dynamic>.from(r.data as Map);
+  }
+  Future<Map<String,dynamic>> startCompute(String modelName) async {
+    final r=await _dio.postUri(_uri('/api/compute/start'),data:{'model':modelName},options:_auth);
+    return Map<String,dynamic>.from(r.data as Map);
+  }
+  Future<void> stopCompute() async {
+    await _dio.postUri(_uri('/api/compute/stop'),data:<String,dynamic>{},options:_auth);
+  }
+  Future<Map<String,dynamic>> runComputeInference(String prompt) async {
+    final r=await _dio.postUri(_uri('/api/compute/infer'),data:{'prompt':prompt},
+      options:Options(headers:{'Authorization':'Bearer $_token'},receiveTimeout:const Duration(seconds:130),sendTimeout:const Duration(seconds:15)));
+    return Map<String,dynamic>.from(r.data as Map);
+  }
   Future<List<CloudModel>> listModels() async {
     final r=await _dio.getUri(_uri('/api/models'),options:_auth);
     final rows=r.data['models'] as List<dynamic>? ?? [];
