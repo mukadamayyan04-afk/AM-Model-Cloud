@@ -711,7 +711,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ))),
       if (_githubHasMore || _githubLoadingMore) Center(child: _githubLoadingMore ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()) : OutlinedButton.icon(onPressed: _loadMoreGitHubContents, icon: const Icon(Icons.expand_more), label: const Text('Load more'))),
       const SizedBox(height: 10),
-      Text('GitHub repository files are limited to 100 MB per file through this connector. For larger model weights, use your Redmi self-hosted server or GitHub Release assets.',
+      Text('GitHub's Contents API returns up to 1,000 entries per folder without page parameters; this screen displays them 26 at a time. Files are limited to 100 MB. For larger directories or model weights, use a repository tree/release workflow or your Redmi self-hosted server.',
         style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
     ],
   ]);
