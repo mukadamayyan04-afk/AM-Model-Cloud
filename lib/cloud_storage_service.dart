@@ -90,7 +90,7 @@ class CloudStorageService {
     final id=lastFailedJobId;
     if(id==null) throw Exception('No failed job is available to retry.');
     final r=await _dio.postUri(_uri('/api/jobs/$id/retry'),data:<String,dynamic>{},options:_auth);
-    return _waitForJob(Map<String,dynamic>.from(r.data as Map),onStatus:onStatus);
+    return _waitForJob(Map<String,dynamic>.from(r.data as Map));
   }
   Future<Map<String,dynamic>> startCompute(String modelName,{void Function(String status)? onStatus}) async {
     final r=await _dio.postUri(_uri('/api/compute/start'),data:{'model':modelName},options:_auth);
