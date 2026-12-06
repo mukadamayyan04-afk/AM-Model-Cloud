@@ -96,10 +96,10 @@ class _DashboardPageState extends State<DashboardPage> {
       _cloudTokenController.clear();
       await _refreshCloud(showErrors: false);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cloud connection verified and saved securely.')),
+        const SnackBar(content: Text('Self-hosted server verified and saved securely.')),
       );
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud connection failed: $e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Self-hosted server failed: $e')));
     } finally {
       if (mounted) setState(() => _cloudBusy = false);
     }
@@ -124,7 +124,7 @@ class _DashboardPageState extends State<DashboardPage> {
     try {
       await _cloud.uploadFile(File(model.path), name: model.name);
       await _refreshCloud(showErrors: false);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded ${model.name} to private cloud storage.')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded ${model.name} to your Redmi server.')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e')));
     } finally {
@@ -162,7 +162,7 @@ class _DashboardPageState extends State<DashboardPage> {
   Future<void> _deleteCloudModel(CloudModel model) async {
     final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
       title: const Text('Delete cloud model?'),
-      content: Text('Permanently delete ${model.name} from the R2 bucket?'),
+      content: Text('Permanently delete ${model.name} from your Redmi server?'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
         FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
@@ -337,7 +337,7 @@ class _DashboardPageState extends State<DashboardPage> {
       const SizedBox(height: 12),
       _card(Icons.fingerprint, 'Integrity checks', 'SHA-256 checksum is calculated for every imported model file.'),
       const SizedBox(height: 12),
-      _card(Icons.cloud_outlined, 'Cloud and GPU status', 'Cloud sync and hosted GPU compute are not connected. Files remain on this device.'),
+      _card(Icons.cloud_outlined, 'Self-hosted server', 'Connect your Redmi Termux server for model storage and version history. This does not provide GPU compute.'),
       if (_error != null) ...[const SizedBox(height: 12), _card(Icons.error_outline, 'Notice', _error!)],
     ]);
   }
@@ -353,7 +353,7 @@ class _DashboardPageState extends State<DashboardPage> {
       title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('${m.format} • ${formatBytes(m.sizeBytes)}'),
       trailing: IconButton(
-        tooltip: _cloudConfigured ? 'Upload to cloud' : 'Configure cloud storage in Settings',
+        tooltip: _cloudConfigured ? 'Upload to Redmi server' : 'Configure your self-hosted server in Settings',
         onPressed: _cloudConfigured && !_cloudBusy ? () => _uploadModel(m) : null,
         icon: const Icon(Icons.cloud_upload_outlined),
       ),
@@ -365,16 +365,16 @@ class _DashboardPageState extends State<DashboardPage> {
 
 
   Widget _cloudPage() => ListView(padding: const EdgeInsets.all(18), children: [
-    const Text('Cloud storage', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+    const Text('Self-hosted storage', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
     const SizedBox(height: 6),
-    Text('Private model files stored in your connected Cloudflare R2 bucket.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
+    Text('Model files stored on your own Redmi device through Termux.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
     const SizedBox(height: 16),
     _card(
       Icons.cloud_done_outlined,
-      _cloudConfigured ? 'Cloud gateway configured' : 'Cloud gateway not configured',
+      _cloudConfigured ? 'Redmi server configured' : 'Redmi server not configured',
       _cloudConfigured
-        ? 'Your app is connected to the configured private R2 gateway.'
-        : 'Deploy the cloud Worker and add its HTTPS URL and app token in Settings.',
+        ? 'Your app is connected to your own Redmi Termux storage server.'
+        : 'Start server.py in Termux, then add its URL and access token in Settings.',
       trailing: _cloudConfigured ? const Chip(label: Text('Connected')) : const Chip(label: Text('Setup needed')),
     ),
     const SizedBox(height: 12),
@@ -383,16 +383,16 @@ class _DashboardPageState extends State<DashboardPage> {
       IconButton(onPressed: _cloudConfigured && !_cloudLoading ? _refreshCloud : null, icon: const Icon(Icons.refresh), tooltip: 'Refresh cloud list'),
     ]),
     if (!_cloudConfigured)
-      _card(Icons.info_outline, 'Connect your storage', 'Open Settings → Cloud connection to enter the Worker URL and app access token.')
+      _card(Icons.info_outline, 'Connect your storage', 'Open Settings → Self-hosted server to enter the Server URL and app access token.')
     else if (_cloudLoading)
       const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
     else if (_cloudModels.isEmpty)
-      _card(Icons.cloud_upload_outlined, 'No cloud models yet', 'Open Models and tap the cloud upload icon beside a locally stored model.')
+      _card(Icons.cloud_upload_outlined, 'No server models yet', 'Open Models and tap the server upload icon beside a locally stored model.')
     else
       ..._cloudModels.map((model) => Card(child: ListTile(
         leading: const CircleAvatar(child: Icon(Icons.cloud_outlined)),
         title: Text(model.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text('${formatBytes(model.size)} • ${model.uploadedAt}'),
+        subtitle: Text('${formatBytes(model.size)} • ${model.versionCount} version(s) • ${model.uploadedAt}'),
         trailing: PopupMenuButton<String>(
           onSelected: (action) {
             if (action == 'download') _downloadCloudModel(model);
@@ -405,7 +405,7 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
       ))),
     const SizedBox(height: 14),
-    Text('The free R2 allowance is limited. Check provider usage before storing many large models.',
+    Text('Storage is limited by the free space available on your Redmi. Keep backups of important models.',
       style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
   ]);
 
@@ -416,7 +416,7 @@ class _DashboardPageState extends State<DashboardPage> {
         const Row(children: [
           Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)),
           SizedBox(width: 10),
-          Text('Cloud connection', style: TextStyle(fontWeight: FontWeight.w700)),
+          Text('Self-hosted server', style: TextStyle(fontWeight: FontWeight.w700)),
         ]),
         const SizedBox(height: 8),
         Text('Enter the deployed Worker HTTPS URL and private app token. The token is stored using Android secure storage.',
@@ -425,13 +425,13 @@ class _DashboardPageState extends State<DashboardPage> {
         TextField(
           controller: _workerUrlController,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(labelText: 'Worker URL', hintText: 'https://your-worker.workers.dev', border: OutlineInputBorder()),
+          decoration: const InputDecoration(labelText: 'Server URL', hintText: 'https://127.0.0.1:8765', border: OutlineInputBorder()),
         ),
         const SizedBox(height: 10),
         TextField(
           controller: _cloudTokenController,
           obscureText: true,
-          decoration: const InputDecoration(labelText: 'App access token', hintText: 'APP_ACCESS_TOKEN value', border: OutlineInputBorder()),
+          decoration: const InputDecoration(labelText: 'App access token', hintText: 'Token printed by server.py', border: OutlineInputBorder()),
         ),
         const SizedBox(height: 12),
         SizedBox(width: double.infinity, child: FilledButton.icon(
