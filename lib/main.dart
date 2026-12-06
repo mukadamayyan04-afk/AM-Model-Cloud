@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'cloud_storage_service.dart';
 
 void main() => runApp(const AMModelCloudApp());
 
@@ -55,9 +56,126 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loading = true, _busy = false;
   String? _error;
   List<ModelRecord> _models = [];
+  final CloudStorageService _cloud = CloudStorageService();
+  final TextEditingController _workerUrlController = TextEditingController();
+  final TextEditingController _cloudTokenController = TextEditingController();
+  List<CloudModel> _cloudModels = [];
+  bool _cloudConfigured = false;
+  bool _cloudLoading = false;
+  bool _cloudBusy = false;
 
   @override
-  void initState() { super.initState(); _loadModels(); }
+  void initState() {
+    super.initState();
+    _loadModels();
+    _loadCloudConfig();
+  }
+
+  @override
+  void dispose() {
+    _workerUrlController.dispose();
+    _cloudTokenController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCloudConfig() async {
+    await _cloud.loadConfig();
+    if (!mounted) return;
+    _workerUrlController.text = _cloud.baseUrl ?? '';
+    setState(() => _cloudConfigured = _cloud.isConfigured);
+    if (_cloudConfigured) await _refreshCloud(showErrors: false);
+  }
+
+  Future<void> _saveCloudConfig() async {
+    setState(() => _cloudBusy = true);
+    try {
+      await _cloud.saveConfig(workerUrl: _workerUrlController.text, token: _cloudTokenController.text);
+      await _cloud.testConnection();
+      if (!mounted) return;
+      setState(() => _cloudConfigured = true);
+      _cloudTokenController.clear();
+      await _refreshCloud(showErrors: false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cloud connection verified and saved securely.')),
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud connection failed: $e')));
+    } finally {
+      if (mounted) setState(() => _cloudBusy = false);
+    }
+  }
+
+  Future<void> _refreshCloud({bool showErrors = true}) async {
+    if (!_cloud.isConfigured) return;
+    setState(() => _cloudLoading = true);
+    try {
+      final models = await _cloud.listModels();
+      if (mounted) setState(() => _cloudModels = models);
+    } catch (e) {
+      if (showErrors && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not load cloud models: $e')));
+    } finally {
+      if (mounted) setState(() => _cloudLoading = false);
+    }
+  }
+
+  Future<void> _uploadModel(ModelRecord model) async {
+    if (!_cloud.isConfigured || _cloudBusy) return;
+    setState(() => _cloudBusy = true);
+    try {
+      await _cloud.uploadFile(File(model.path), name: model.name);
+      await _refreshCloud(showErrors: false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded ${model.name} to private cloud storage.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e')));
+    } finally {
+      if (mounted) setState(() => _cloudBusy = false);
+    }
+  }
+
+  Future<void> _downloadCloudModel(CloudModel model) async {
+    if (_cloudBusy) return;
+    setState(() => _cloudBusy = true);
+    try {
+      final safeName = model.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final target = File('${(await _vault()).path}/cloud_${DateTime.now().microsecondsSinceEpoch}_$safeName');
+      await _cloud.downloadFile(model, target.path);
+      final digest = await sha256.bind(target.openRead()).first;
+      final record = ModelRecord(
+        name: model.name,
+        format: model.name.contains('.') ? model.name.split('.').last.toUpperCase() : 'UNKNOWN',
+        sizeBytes: await target.length(),
+        path: target.path,
+        sha256: digest.toString(),
+        addedAt: DateTime.now().toUtc().toIso8601String(),
+      );
+      if (!mounted) return;
+      setState(() => _models = [..._models, record]);
+      await _save();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Downloaded ${model.name} to this device.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud download failed: $e')));
+    } finally {
+      if (mounted) setState(() => _cloudBusy = false);
+    }
+  }
+
+  Future<void> _deleteCloudModel(CloudModel model) async {
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      title: const Text('Delete cloud model?'),
+      content: Text('Permanently delete ${model.name} from the R2 bucket?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
+      ],
+    ));
+    if (ok != true) return;
+    try {
+      await _cloud.deleteModel(model.key);
+      await _refreshCloud();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud delete failed: $e')));
+    }
+  }
 
   Future<Directory> _vault() async {
     final root = await getApplicationDocumentsDirectory();
@@ -174,7 +292,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [_overview(), _library(), _workers(), _settings()];
+    final pages = [_overview(), _library(), _cloudPage(), _workers(), _settings()];
     return Scaffold(
       appBar: AppBar(title: const Row(children: [
         Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)), SizedBox(width: 10),
@@ -191,6 +309,7 @@ class _DashboardPageState extends State<DashboardPage> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Home'),
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Models'),
+          NavigationDestination(icon: Icon(Icons.cloud_queue_outlined), selectedIcon: Icon(Icons.cloud), label: 'Cloud'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory), label: 'Workers'),
           NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
         ],
@@ -232,12 +351,110 @@ class _DashboardPageState extends State<DashboardPage> {
     else ..._models.map((m) => Card(child: ListTile(
       onTap: () => _details(m), leading: const CircleAvatar(child: Icon(Icons.model_training_outlined)),
       title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${m.format} • ${formatBytes(m.sizeBytes)}'), trailing: const Icon(Icons.chevron_right),
+      subtitle: Text('${m.format} • ${formatBytes(m.sizeBytes)}'),
+      trailing: IconButton(
+        tooltip: _cloudConfigured ? 'Upload to cloud' : 'Configure cloud storage in Settings',
+        onPressed: _cloudConfigured && !_cloudBusy ? () => _uploadModel(m) : null,
+        icon: const Icon(Icons.cloud_upload_outlined),
+      ),
     ))),
     const SizedBox(height: 10),
     Text('Files are stored privately inside this app. Uninstalling the app or clearing its data can delete these copies. This is not cloud backup.',
       style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
   ]);
+
+
+  Widget _cloudPage() => ListView(padding: const EdgeInsets.all(18), children: [
+    const Text('Cloud storage', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+    const SizedBox(height: 6),
+    Text('Private model files stored in your connected Cloudflare R2 bucket.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
+    const SizedBox(height: 16),
+    _card(
+      Icons.cloud_done_outlined,
+      _cloudConfigured ? 'Cloud gateway configured' : 'Cloud gateway not configured',
+      _cloudConfigured
+        ? 'Your app is connected to the configured private R2 gateway.'
+        : 'Deploy the cloud Worker and add its HTTPS URL and app token in Settings.',
+      trailing: _cloudConfigured ? const Chip(label: Text('Connected')) : const Chip(label: Text('Setup needed')),
+    ),
+    const SizedBox(height: 12),
+    Row(children: [
+      Expanded(child: Text('${_cloudModels.length} cloud objects', style: const TextStyle(fontWeight: FontWeight.w600))),
+      IconButton(onPressed: _cloudConfigured && !_cloudLoading ? _refreshCloud : null, icon: const Icon(Icons.refresh), tooltip: 'Refresh cloud list'),
+    ]),
+    if (!_cloudConfigured)
+      _card(Icons.info_outline, 'Connect your storage', 'Open Settings → Cloud connection to enter the Worker URL and app access token.')
+    else if (_cloudLoading)
+      const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+    else if (_cloudModels.isEmpty)
+      _card(Icons.cloud_upload_outlined, 'No cloud models yet', 'Open Models and tap the cloud upload icon beside a locally stored model.')
+    else
+      ..._cloudModels.map((model) => Card(child: ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.cloud_outlined)),
+        title: Text(model.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text('${formatBytes(model.size)} • ${model.uploadedAt}'),
+        trailing: PopupMenuButton<String>(
+          onSelected: (action) {
+            if (action == 'download') _downloadCloudModel(model);
+            if (action == 'delete') _deleteCloudModel(model);
+          },
+          itemBuilder: (context) => const [
+            PopupMenuItem(value: 'download', child: Text('Download to device')),
+            PopupMenuItem(value: 'delete', child: Text('Delete from cloud')),
+          ],
+        ),
+      ))),
+    const SizedBox(height: 14),
+    Text('The free R2 allowance is limited. Check provider usage before storing many large models.',
+      style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
+  ]);
+
+  Widget _cloudSettings() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Row(children: [
+          Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)),
+          SizedBox(width: 10),
+          Text('Cloud connection', style: TextStyle(fontWeight: FontWeight.w700)),
+        ]),
+        const SizedBox(height: 8),
+        Text('Enter the deployed Worker HTTPS URL and private app token. The token is stored using Android secure storage.',
+          style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12)),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _workerUrlController,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(labelText: 'Worker URL', hintText: 'https://your-worker.workers.dev', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _cloudTokenController,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'App access token', hintText: 'APP_ACCESS_TOKEN value', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(width: double.infinity, child: FilledButton.icon(
+          onPressed: _cloudBusy ? null : _saveCloudConfig,
+          icon: _cloudBusy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
+          label: Text(_cloudBusy ? 'Connecting…' : 'Save and test connection'),
+        )),
+        if (_cloudConfigured)
+          Align(alignment: Alignment.centerRight, child: TextButton(
+            onPressed: () async {
+              await _cloud.clearConfig();
+              if (mounted) setState(() {
+                _cloudConfigured = false;
+                _cloudModels = [];
+                _workerUrlController.clear();
+                _cloudTokenController.clear();
+              });
+            },
+            child: const Text('Disconnect cloud'),
+          )),
+      ]),
+    ),
+  );
 
   Widget _workers() => ListView(padding: const EdgeInsets.all(18), children: [
     const Text('GPU workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
