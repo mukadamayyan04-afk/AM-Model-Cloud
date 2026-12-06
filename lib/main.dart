@@ -802,7 +802,7 @@ class _DashboardPageState extends State<DashboardPage> {
       if (runtime != null) _card(Icons.developer_board, 'llama.cpp Vulkan backend',
         'Binary: ${runtime['binaryFound']} • Vulkan device: ${runtime['vulkanDeviceDetected']} • Running: ${runtime['processRunning']} • Inference verified: ${runtime['inferenceVerified']}'),
       if (runtime != null && (runtime['devices']?.toString().isNotEmpty ?? false))
-        _card(Icons.gpu, 'Detected compute devices', runtime['devices'].toString()),
+        _card(Icons.memory, 'Detected compute devices', runtime['devices'].toString()),
       if (_serverSystemStatus != null) _card(Icons.storage, 'Redmi server storage',
         'Free: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['freeBytes'] as num).toInt())} • Total: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['totalBytes'] as num).toInt())}'),
       Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -866,7 +866,7 @@ class _DashboardPageState extends State<DashboardPage> {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open GitHub.')));
         }
       })),
-    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.3.2'),
+    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.3.3'),
   ]);
 
   Widget _metric(String label, String value, IconData icon) => Card(child: Padding(
