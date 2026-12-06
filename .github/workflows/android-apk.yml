@@ -30,6 +30,15 @@ jobs:
           cache: true
       - name: Generate Android platform project
         run: flutter create --platforms=android --org com.am --project-name am_model_cloud .
+      - name: Allow local Termux HTTP server connections
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('android/app/src/main/AndroidManifest.xml')
+          text = path.read_text()
+          text = text.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+          path.write_text(text)
+          PY
       - name: Resolve packages
         run: flutter pub get
       - name: Analyze application source
