@@ -80,7 +80,7 @@ class CloudStorageService {
       final response=await _dio.getUri(_uri('/api/jobs/$id'),options:_auth);
       final job=Map<String,dynamic>.from((response.data as Map)['job'] as Map);
       final status=job['status']?.toString();
-      if(status=='completed') return Map<String,dynamic>.from(job['result'] as Map);
+      if(status=='completed') { lastFailedJobId=null; return Map<String,dynamic>.from(job['result'] as Map); }
       if(status=='failed') { lastFailedJobId=id; throw Exception(job['error']?.toString()??'Background job failed.'); }
     }
     throw Exception('Background job is still processing. Check the Jobs status endpoint later.');
