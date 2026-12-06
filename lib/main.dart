@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'cloud_storage_service.dart';
+import 'github_repository_service.dart';
 
 void main() => runApp(const AMModelCloudApp());
 
@@ -58,6 +59,12 @@ class _DashboardPageState extends State<DashboardPage> {
   String? _error;
   List<ModelRecord> _models = [];
   final CloudStorageService _cloud = CloudStorageService();
+  final GitHubRepositoryService _github = GitHubRepositoryService();
+  final TextEditingController _githubRepoController = TextEditingController(text: 'mukadamayyan04-afk/AM-Model-Cloud');
+  final TextEditingController _githubTokenController = TextEditingController();
+  List<GitHubContentItem> _githubItems = [];
+  bool _githubConnected = false, _githubBusy = false;
+  String _githubPath = '', _githubStatus = 'Connect a GitHub repository to browse and import files.';
   final TextEditingController _workerUrlController = TextEditingController();
   final TextEditingController _cloudTokenController = TextEditingController();
   List<CloudModel> _cloudModels = [];
@@ -73,13 +80,104 @@ class _DashboardPageState extends State<DashboardPage> {
     super.initState();
     _loadModels();
     _loadCloudConfig();
+    _loadGitHubConfig();
   }
 
   @override
   void dispose() {
     _workerUrlController.dispose();
     _cloudTokenController.dispose();
+    _githubRepoController.dispose();
+    _githubTokenController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadGitHubConfig() async {
+    try {
+      await _github.loadConfig();
+      if (!mounted) return;
+      if (_github.repository != null) {
+        _githubRepoController.text = _github.repository!;
+        await _connectGitHub(loadSaved: true);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _githubStatus = 'Could not load GitHub settings: $e');
+    }
+  }
+
+  Future<void> _connectGitHub({bool loadSaved = false}) async {
+    if (_githubBusy) return;
+    setState(() { _githubBusy = true; _githubStatus = 'Connecting to GitHub…'; });
+    try {
+      await _github.connect(repo: _githubRepoController.text,
+        token: loadSaved ? null : _githubTokenController.text);
+      _githubTokenController.clear();
+      await _loadGitHubContents(path: '');
+      if (mounted) setState(() {
+        _githubConnected = true;
+        _githubStatus = 'Connected to ${_github.repository}.';
+      });
+    } catch (e) {
+      if (mounted) setState(() {
+        _githubConnected = false;
+        _githubStatus = 'GitHub connection failed: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _githubBusy = false);
+    }
+  }
+
+  Future<void> _loadGitHubContents({required String path}) async {
+    if (!_github.isConnected) return;
+    setState(() { _githubBusy = true; _githubPath = path; });
+    try {
+      final items = await _github.listContents(path: path);
+      if (mounted) setState(() {
+        _githubItems = items;
+        _githubConnected = true;
+        _githubStatus = items.isEmpty ? 'This folder is empty.' : '${items.length} item(s) loaded.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _githubStatus = 'Could not browse repository: $e');
+    } finally {
+      if (mounted) setState(() => _githubBusy = false);
+    }
+  }
+
+  Future<void> _importGitHubFile(GitHubContentItem item) async {
+    if (_githubBusy || item.type != 'file') return;
+    final ext = item.name.contains('.') ? item.name.split('.').last.toLowerCase() : '';
+    if (!_extensions.contains(ext)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This file type is not a supported model format.')));
+      return;
+    }
+    setState(() => _githubBusy = true);
+    try {
+      final safeName = item.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final target = File('${(await _vault()).path}/github_${DateTime.now().microsecondsSinceEpoch}_$safeName');
+      await _github.downloadFile(item, target.path);
+      final digest = await sha256.bind(target.openRead()).first;
+      final record = ModelRecord(name: item.name, format: ext.toUpperCase(),
+        sizeBytes: await target.length(), path: target.path, sha256: digest.toString(),
+        addedAt: DateTime.now().toUtc().toIso8601String());
+      if (!mounted) return;
+      setState(() => _models = [..._models, record]);
+      await _save();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Imported ${item.name} from GitHub into your model vault.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('GitHub download failed: $e')));
+    } finally {
+      if (mounted) setState(() => _githubBusy = false);
+    }
+  }
+
+  Future<void> _disconnectGitHub() async {
+    await _github.disconnect();
+    if (mounted) setState(() {
+      _githubConnected = false; _githubItems = []; _githubPath = '';
+      _githubStatus = 'GitHub disconnected.';
+    });
   }
 
   Future<void> _loadCloudConfig() async {
@@ -365,7 +463,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [_overview(), _library(), _cloudPage(), _workers(), _settings()];
+    final pages = [_overview(), _library(), _cloudPage(), _githubPage(), _workers(), _settings()];
     return Scaffold(
       appBar: AppBar(title: const Row(children: [
         Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)), SizedBox(width: 10),
@@ -383,6 +481,7 @@ class _DashboardPageState extends State<DashboardPage> {
           NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Home'),
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Models'),
           NavigationDestination(icon: Icon(Icons.cloud_queue_outlined), selectedIcon: Icon(Icons.cloud), label: 'Cloud'),
+          NavigationDestination(icon: Icon(Icons.code_outlined), selectedIcon: Icon(Icons.code), label: 'GitHub'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory), label: 'Workers'),
           NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
         ],
@@ -483,6 +582,63 @@ class _DashboardPageState extends State<DashboardPage> {
     const SizedBox(height: 14),
     Text('Storage is limited by the free space available on your Redmi. Keep backups of important models.',
       style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
+  ]);
+
+  Widget _githubPage() => ListView(padding: const EdgeInsets.all(18), children: [
+    const Text('GitHub connector', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+    const SizedBox(height: 6),
+    Text('Browse a repository and import supported model files into your local vault.',
+      style: TextStyle(color: Colors.white.withValues(alpha: .65))),
+    const SizedBox(height: 16),
+    Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextField(controller: _githubRepoController, keyboardType: TextInputType.url,
+          decoration: const InputDecoration(labelText: 'GitHub repository', hintText: 'owner/repository', border: OutlineInputBorder())),
+        const SizedBox(height: 10),
+        TextField(controller: _githubTokenController, obscureText: true,
+          decoration: const InputDecoration(labelText: 'Fine-grained Personal Access Token (optional for public repos)',
+            helperText: 'Use repository Contents: Read-only for private repository browsing.', border: OutlineInputBorder())),
+        const SizedBox(height: 12),
+        SizedBox(width: double.infinity, child: FilledButton.icon(
+          onPressed: _githubBusy ? null : () => _connectGitHub(),
+          icon: _githubBusy ? const SizedBox(width: 16,height: 16,child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
+          label: Text(_githubBusy ? 'Connecting…' : 'Connect repository'))),
+        const SizedBox(height: 8),
+        Text(_githubStatus, style: TextStyle(color: Colors.white.withValues(alpha: .72))),
+        if (_githubConnected) Align(alignment: Alignment.centerRight, child: TextButton(
+          onPressed: _disconnectGitHub, child: const Text('Disconnect GitHub'))),
+      ]))),
+    if (_githubConnected) ...[
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: Text(_githubPath.isEmpty ? 'Repository root' : _githubPath,
+          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
+        IconButton(tooltip: 'Refresh repository', onPressed: _githubBusy ? null : () => _loadGitHubContents(path: _githubPath),
+          icon: const Icon(Icons.refresh)),
+        if (_githubPath.isNotEmpty) IconButton(tooltip: 'Parent folder',
+          onPressed: _githubBusy ? null : () {
+            final parts = _githubPath.split('/')..removeLast();
+            _loadGitHubContents(path: parts.join('/'));
+          }, icon: const Icon(Icons.arrow_upward)),
+      ]),
+      if (_githubBusy) const LinearProgressIndicator(),
+      if (_githubItems.isEmpty && !_githubBusy)
+        _card(Icons.folder_open, 'No files in this folder', 'Choose another folder or refresh the repository.'),
+      ..._githubItems.map((item) => Card(child: ListTile(
+        leading: Icon(item.type == 'dir' ? Icons.folder_outlined : Icons.insert_drive_file_outlined,
+          color: const Color(0xFF48C7B5)),
+        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(item.type == 'dir' ? 'Folder' : '${formatBytes(item.size)} • ${item.name.contains('.') ? item.name.split('.').last.toUpperCase() : 'FILE'}'),
+        onTap: item.type == 'dir' ? () => _loadGitHubContents(path: item.path) : null,
+        trailing: item.type == 'file' ? IconButton(
+          tooltip: 'Import model into this device',
+          onPressed: _githubBusy ? null : () => _importGitHubFile(item),
+          icon: const Icon(Icons.download_for_offline_outlined)) : const Icon(Icons.chevron_right),
+      ))),
+      const SizedBox(height: 10),
+      Text('GitHub repository files are limited to 100 MB per file through this connector. For larger model weights, use your Redmi self-hosted server or GitHub Release assets.',
+        style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
+    ],
   ]);
 
   Widget _cloudSettings() => Card(
