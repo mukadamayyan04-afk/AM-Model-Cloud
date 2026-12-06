@@ -71,17 +71,31 @@ class CloudStorageService {
     final r=await _dio.getUri(_uri('/api/compute/status'),options:_auth);
     return Map<String,dynamic>.from(r.data as Map);
   }
+  Future<Map<String,dynamic>> _waitForJob(Map<String,dynamic> accepted,{Duration timeout=const Duration(minutes:3)}) async {
+    final id=accepted['jobId']?.toString();
+    if(id==null||id.isEmpty) throw Exception('Server did not return a background job ID.');
+    final deadline=DateTime.now().add(timeout);
+    while(DateTime.now().isBefore(deadline)) {
+      await Future.delayed(const Duration(seconds:1));
+      final response=await _dio.getUri(_uri('/api/jobs/$id'),options:_auth);
+      final job=Map<String,dynamic>.from((response.data as Map)['job'] as Map);
+      final status=job['status']?.toString();
+      if(status=='completed') return Map<String,dynamic>.from(job['result'] as Map);
+      if(status=='failed') throw Exception(job['error']?.toString()??'Background job failed.');
+    }
+    throw Exception('Background job is still processing. Check the Jobs status endpoint later.');
+  }
   Future<Map<String,dynamic>> startCompute(String modelName) async {
     final r=await _dio.postUri(_uri('/api/compute/start'),data:{'model':modelName},options:_auth);
-    return Map<String,dynamic>.from(r.data as Map);
+    return _waitForJob(Map<String,dynamic>.from(r.data as Map));
   }
   Future<void> stopCompute() async {
     await _dio.postUri(_uri('/api/compute/stop'),data:<String,dynamic>{},options:_auth);
   }
   Future<Map<String,dynamic>> runComputeInference(String prompt) async {
     final r=await _dio.postUri(_uri('/api/compute/infer'),data:{'prompt':prompt},
-      options:Options(headers:{'Authorization':'Bearer $_token'},receiveTimeout:const Duration(seconds:130),sendTimeout:const Duration(seconds:15)));
-    return Map<String,dynamic>.from(r.data as Map);
+      options:Options(headers:{'Authorization':'Bearer $_token'},receiveTimeout:const Duration(seconds:15),sendTimeout:const Duration(seconds:15)));
+    return _waitForJob(Map<String,dynamic>.from(r.data as Map),timeout:const Duration(minutes:5));
   }
   Future<CloudPage<CloudModel>> listModelsPage({String? cursor, String? search}) async {
     final params=<String,dynamic>{'limit':26};
