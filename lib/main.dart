@@ -65,6 +65,7 @@ class _DashboardPageState extends State<DashboardPage> {
   List<GitHubContentItem> _githubItems = [];
   bool _githubConnected = false, _githubBusy = false;
   String _githubPath = '', _githubStatus = 'Connect a GitHub repository to browse and import files.';
+  Map<String,dynamic>? _serverSystemStatus;
   final TextEditingController _workerUrlController = TextEditingController();
   final TextEditingController _cloudTokenController = TextEditingController();
   List<CloudModel> _cloudModels = [];
@@ -696,7 +697,14 @@ class _DashboardPageState extends State<DashboardPage> {
     setState(() { _workerChecking = true; _workerStatus = 'Checking the self-hosted server…'; });
     try {
       await _cloud.testConnection();
-      if (mounted) setState(() => _workerStatus = 'Storage server is reachable and authenticated. GPU worker registration and inference are not implemented in this build.');
+      final diagnostics = await _cloud.getSystemStatus();
+      if (mounted) setState(() {
+        _serverSystemStatus = diagnostics;
+        final compute = diagnostics['compute'] as Map<String,dynamic>;
+        _workerStatus = compute['llamaServerInstalled'] == true
+          ? 'Self-hosted server is online. llama-server was detected, but GPU backend and real inference are not yet verified.'
+          : 'Self-hosted server is online. No llama-server runtime is installed; GPU inference is not available yet.';
+      });
     } catch (e) {
       if (mounted) setState(() => _workerStatus = 'Server check failed: $e');
     } finally { if (mounted) setState(() => _workerChecking = false); }
@@ -706,7 +714,13 @@ class _DashboardPageState extends State<DashboardPage> {
     const Text('Compute workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
     const SizedBox(height: 6), Text('Storage connectivity and compute are separate services.', style: TextStyle(color: Colors.white.withValues(alpha: .65))),
     const SizedBox(height: 18),
-    _card(Icons.memory, 'GPU execution unavailable', 'This Redmi-only build has no GPU worker runtime, job queue or inference engine. Storage is not GPU compute.'),
+    _card(Icons.memory, 'Own-device GPU worker', _serverSystemStatus == null
+      ? 'Run the server connection check to inspect this Redmi server. GPU inference is only marked ready after a compatible runtime and real model test.'
+      : (((_serverSystemStatus!['compute'] as Map<String,dynamic>)['llamaServerInstalled'] == true)
+        ? 'llama-server runtime detected. GPU backend is not yet verified; this is not proof of GPU acceleration.'
+        : 'No llama-server runtime detected. This device currently provides self-hosted model storage, not GPU inference.')),
+    if (_serverSystemStatus != null) _card(Icons.storage, 'Redmi server storage',
+      'Free: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['freeBytes'] as num).toInt())} • Total: ${formatBytes(((_serverSystemStatus!['storage'] as Map<String,dynamic>)['totalBytes'] as num).toInt())}'),
     const SizedBox(height: 12),
     Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('Server connectivity check', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -722,7 +736,9 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _settings() => ListView(padding: const EdgeInsets.all(18), children: [
     const Text('Settings', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
     const SizedBox(height: 16),
-    _card(Icons.phone_android, 'Storage location', 'App-private model_vault directory on this device.'),
+    _card(Icons.phone_android, 'Storage location', 'App-private model_vault directory on this device. Android file picker grants access only to the files you select; broad all-files access is not required.'),
+    _card(Icons.verified_user_outlined, 'App permissions',
+      'Internet access is required for GitHub and your self-hosted server. Model import uses the Android system file picker. Notifications and microphone access are not requested unless a feature that needs them is added.'),
     _cloudSettings(),
     const SizedBox(height: 12),
     Card(child: ListTile(leading: const Icon(Icons.code, color: Color(0xFF48C7B5)), title: const Text('GitHub repository'),
@@ -733,7 +749,7 @@ class _DashboardPageState extends State<DashboardPage> {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open GitHub.')));
         }
       })),
-    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.4.0'),
+    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.3.2'),
   ]);
 
   Widget _metric(String label, String value, IconData icon) => Card(child: Padding(
