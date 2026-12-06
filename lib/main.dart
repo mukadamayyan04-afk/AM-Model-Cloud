@@ -467,9 +467,9 @@ class _DashboardPageState extends State<DashboardPage> {
     const Text('Settings', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
     const SizedBox(height: 16),
     _card(Icons.phone_android, 'Storage location', 'App-private model_vault directory on this device.'),
-    const SizedBox(height: 12), _card(Icons.hub_outlined, 'Cloud storage', 'Not connected. A storage backend and account are required for cloud sync.'),
+    _cloudSettings(),
     const SizedBox(height: 12), _card(Icons.code, 'GitHub', 'Repository integration is not connected.'),
-    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.2.0'),
+    const SizedBox(height: 12), _card(Icons.info_outline, 'About', 'AM Model Cloud • Version 0.3.0'),
   ]);
 
   Widget _metric(String label, String value, IconData icon) => Card(child: Padding(
