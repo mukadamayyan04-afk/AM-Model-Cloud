@@ -57,6 +57,10 @@ class CloudStorageService {
     if(r.statusCode!=200||(r.data is! Map)||r.data['ok']!=true) throw Exception('Self-hosted server health check failed.');
     await listModels();
   }
+  Future<Map<String,dynamic>> getSystemStatus() async {
+    final r=await _dio.getUri(_uri('/api/system/status'),options:_auth);
+    return Map<String,dynamic>.from(r.data as Map);
+  }
   Future<List<CloudModel>> listModels() async {
     final r=await _dio.getUri(_uri('/api/models'),options:_auth);
     final rows=r.data['models'] as List<dynamic>? ?? [];
