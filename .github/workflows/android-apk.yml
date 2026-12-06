@@ -43,12 +43,21 @@ jobs:
         run: flutter pub get
       - name: Analyze application source
         run: flutter analyze --no-fatal-infos lib
-      - name: Build debug APK
-        run: flutter build apk --debug
+      - name: Build Redmi-compatible arm64 debug APK
+        run: flutter build apk --debug --target-platform android-arm64
+      - name: Verify APK archive and signature
+        run: |
+          APK=build/app/outputs/flutter-apk/app-debug.apk
+          test -s "$APK"
+          unzip -t "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --verbose "$APK"
+          BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK" | head -n 1
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: am-model-cloud-debug-apk
+          name: am-model-cloud-arm64-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 14
