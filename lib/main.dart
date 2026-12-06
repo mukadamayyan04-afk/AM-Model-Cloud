@@ -76,6 +76,7 @@ class _DashboardPageState extends State<DashboardPage> {
   final TextEditingController _workerUrlController = TextEditingController();
   final TextEditingController _cloudTokenController = TextEditingController();
   List<CloudModel> _cloudModels = [];
+  final Set<String> _pendingUploads = {}, _pendingDownloads = {}, _pendingImports = {};
   String? _cloudNextCursor;
   bool _cloudHasMore = false, _cloudLoadingMore = false;
   bool _cloudConfigured = false;
@@ -162,7 +163,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This file type is not a supported model format.')));
       return;
     }
-    setState(() => _githubBusy = true);
+    setState(() { _githubBusy = true; _pendingImports.add(item.path); });
     try {
       final safeName = item.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
       final target = File('${(await _vault()).path}/github_${DateTime.now().microsecondsSinceEpoch}_$safeName');
@@ -172,14 +173,14 @@ class _DashboardPageState extends State<DashboardPage> {
         sizeBytes: await target.length(), path: target.path, sha256: digest.toString(),
         addedAt: DateTime.now().toUtc().toIso8601String());
       if (!mounted) return;
-      setState(() => _models = [..._models, record]);
+      setState(() { _models = [..._models, record]; _pendingImports.remove(item.path); });
       await _save();
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Imported ${item.name} from GitHub into your model vault.')));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('GitHub download failed: $e')));
+      if (mounted) { setState(() => _pendingImports.remove(item.path)); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('GitHub download failed: $e'), action: SnackBarAction(label: 'Retry', onPressed: () => _importGitHubFile(item)))); }
     } finally {
-      if (mounted) setState(() => _githubBusy = false);
+      if (mounted) setState(() { _pendingImports.remove(item.path); _githubBusy = false; });
     }
   }
 
@@ -247,23 +248,24 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<void> _uploadModel(ModelRecord model) async {
     if (!_cloud.isConfigured || _cloudBusy) return;
-    setState(() => _cloudBusy = true);
+    setState(() { _cloudBusy = true; _pendingUploads.add(model.path); });
     try {
       await _cloud.uploadFile(File(model.path), name: model.name, onProgress: (sent, total) {
         if (mounted && total > 0) setState(() => _transferStatus = 'Uploading ${model.name}: ${(sent * 100 / total).clamp(0,100).toStringAsFixed(0)}%');
       });
+      if (mounted) setState(() => _pendingUploads.remove(model.path));
       await _refreshCloud(showErrors: false);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Uploaded ${model.name} to your Redmi server.')));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e')));
+      if (mounted) { setState(() => _pendingUploads.remove(model.path)); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e'), action: SnackBarAction(label: 'Retry', onPressed: () => _uploadModel(model)))); }
     } finally {
-      if (mounted) setState(() { _cloudBusy = false; _transferStatus = null; });
+      if (mounted) setState(() { _pendingUploads.remove(model.path); _cloudBusy = false; _transferStatus = null; });
     }
   }
 
   Future<void> _downloadCloudModel(CloudModel model) async {
     if (_cloudBusy) return;
-    setState(() => _cloudBusy = true);
+    setState(() { _cloudBusy = true; _pendingDownloads.add(model.key); });
     try {
       final safeName = model.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
       final target = File('${(await _vault()).path}/cloud_${DateTime.now().microsecondsSinceEpoch}_$safeName');
@@ -278,13 +280,13 @@ class _DashboardPageState extends State<DashboardPage> {
         addedAt: DateTime.now().toUtc().toIso8601String(),
       );
       if (!mounted) return;
-      setState(() => _models = [..._models, record]);
+      setState(() { _models = [..._models, record]; _pendingDownloads.remove(model.key); });
       await _save();
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Downloaded ${model.name} to this device.')));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud download failed: $e')));
+      if (mounted) { setState(() => _pendingDownloads.remove(model.key)); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud download failed: $e'), action: SnackBarAction(label: 'Retry', onPressed: () => _downloadCloudModel(model)))); }
     } finally {
-      if (mounted) setState(() => _cloudBusy = false);
+      if (mounted) setState(() { _pendingDownloads.remove(model.key); _cloudBusy = false; });
     }
   }
 
@@ -575,7 +577,7 @@ class _DashboardPageState extends State<DashboardPage> {
       onTap: () => _details(m), leading: const CircleAvatar(child: Icon(Icons.model_training_outlined)),
       title: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('${m.format} • ${formatBytes(m.sizeBytes)}'),
-      trailing: IconButton(
+      trailing: _pendingUploads.contains(m.path) ? const SizedBox(width: 24,height: 24,child: CircularProgressIndicator(strokeWidth: 2)) : IconButton(
         tooltip: _cloudConfigured ? 'Upload to Redmi server' : 'Configure your self-hosted server in Settings',
         onPressed: _cloudConfigured && !_cloudBusy ? () => _uploadModel(m) : null,
         icon: const Icon(Icons.cloud_upload_outlined),
@@ -602,13 +604,14 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
     const SizedBox(height: 12),
     if (_transferStatus != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_transferStatus!, style: const TextStyle(color: Color(0xFF48C7B5)))),
+    if (_cloudLoading && _cloudModels.isNotEmpty) const LinearProgressIndicator(),
     Row(children: [
-      Expanded(child: Text('${_cloudModels.length} server models', style: const TextStyle(fontWeight: FontWeight.w600))),
+      Expanded(child: Text('${_cloudModels.length} models shown', style: const TextStyle(fontWeight: FontWeight.w600))),
       IconButton(onPressed: _cloudConfigured && !_cloudLoading ? _refreshCloud : null, icon: const Icon(Icons.refresh), tooltip: 'Refresh cloud list'),
     ]),
     if (!_cloudConfigured)
       _card(Icons.info_outline, 'Connect your storage', 'Open Settings → Self-hosted server to enter the Server URL and app access token.')
-    else if (_cloudLoading)
+    else if (_cloudLoading && _cloudModels.isEmpty)
       const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
     else if (_cloudModels.isEmpty)
       _card(Icons.cloud_upload_outlined, 'No server models yet', 'Open Models and tap the server upload icon beside a locally stored model.')
@@ -682,10 +685,10 @@ class _DashboardPageState extends State<DashboardPage> {
         title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(item.type == 'dir' ? 'Folder' : '${formatBytes(item.size)} • ${item.name.contains('.') ? item.name.split('.').last.toUpperCase() : 'FILE'}'),
         onTap: item.type == 'dir' ? () => _loadGitHubContents(path: item.path) : null,
-        trailing: item.type == 'file' ? IconButton(
+        trailing: item.type == 'file' ? (_pendingImports.contains(item.path) ? const SizedBox(width: 24,height: 24,child: CircularProgressIndicator(strokeWidth: 2)) : IconButton(
           tooltip: 'Import model into this device',
           onPressed: _githubBusy ? null : () => _importGitHubFile(item),
-          icon: const Icon(Icons.download_for_offline_outlined)) : const Icon(Icons.chevron_right),
+          icon: const Icon(Icons.download_for_offline_outlined))) : const Icon(Icons.chevron_right),
       ))),
       const SizedBox(height: 10),
       Text('GitHub repository files are limited to 100 MB per file through this connector. For larger model weights, use your Redmi self-hosted server or GitHub Release assets.',
