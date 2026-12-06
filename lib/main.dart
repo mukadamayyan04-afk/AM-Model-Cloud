@@ -59,6 +59,7 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _loading = true, _busy = false;
   String? _error;
   List<ModelRecord> _models = [];
+  int _localVisibleCount = 26;
   final CloudStorageService _cloud = CloudStorageService();
   final GitHubRepositoryService _github = GitHubRepositoryService();
   final TextEditingController _githubRepoController = TextEditingController(text: 'mukadamayyan04-afk/AM-Model-Cloud');
@@ -600,6 +601,7 @@ class _DashboardPageState extends State<DashboardPage> {
         icon: const Icon(Icons.cloud_upload_outlined),
       ),
     ))),
+    if (_models.length > _localVisibleCount) Center(child: OutlinedButton.icon(onPressed: () => setState(() => _localVisibleCount += 26), icon: const Icon(Icons.expand_more), label: const Text('Load more'))),
     const SizedBox(height: 10),
     Text('Files are stored privately inside this app. Uninstalling the app or clearing its data can delete these copies. This is not cloud backup.',
       style: TextStyle(color: Colors.white.withValues(alpha: .58), fontSize: 12)),
