@@ -217,8 +217,7 @@ class _DashboardPageState extends State<DashboardPage> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Self-hosted server failed: $e')));
     } finally {
       if (mounted) setState(() => _cloudBusy = false);
-    }
-  }
+    }  }
 
   Future<void> _refreshCloud({bool showErrors = true}) async {
     if (!_cloud.isConfigured) return;
@@ -437,8 +436,7 @@ class _DashboardPageState extends State<DashboardPage> {
       if (!mounted) return;
       setState(() => _models.removeWhere((m) => m.path == model.path));
       await _save();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Remove failed: $e')));
+    } catch (e) {      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Remove failed: $e')));
     }
   }
 
@@ -473,11 +471,42 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final pages = [_overview(), _library(), _cloudPage(), _githubPage(), _workers(), _settings()];
+    const primaryTabs = [0, 1, 2, 4];
+    final selectedPrimaryIndex = primaryTabs.indexOf(_tab);
     return Scaffold(
-      appBar: AppBar(title: const Row(children: [
-        Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)), SizedBox(width: 10),
-        Text('AM Model Cloud', style: TextStyle(fontWeight: FontWeight.w700)),
-      ])),
+      appBar: AppBar(
+        leading: Semantics(
+          button: true,
+          label: 'Open navigation menu',
+          child: PopupMenuButton<int>(
+            tooltip: 'Open navigation menu',
+            icon: const Icon(Icons.menu),
+            onSelected: (destination) => setState(() => _tab = destination),
+            itemBuilder: (context) => const [
+              PopupMenuItem<int>(
+                value: 3,
+                child: Row(children: [
+                  Icon(Icons.code_outlined),
+                  SizedBox(width: 12),
+                  Text('GitHub Connector'),
+                ]),
+              ),
+              PopupMenuItem<int>(
+                value: 5,
+                child: Row(children: [
+                  Icon(Icons.settings_outlined),
+                  SizedBox(width: 12),
+                  Text('Settings'),
+                ]),
+              ),
+            ],
+          ),
+        ),
+        title: const Row(children: [
+          Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)), SizedBox(width: 10),
+          Text('AM Model Cloud', style: TextStyle(fontWeight: FontWeight.w700)),
+        ]),
+      ),
       body: SafeArea(child: pages[_tab]),
       floatingActionButton: _tab == 1 ? FloatingActionButton.extended(
         onPressed: _busy ? null : _importModel,
@@ -485,14 +514,13 @@ class _DashboardPageState extends State<DashboardPage> {
         label: Text(_busy ? 'Importing…' : 'Import model file'),
       ) : null,
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab, onDestinationSelected: (v) => setState(() => _tab = v),
+        selectedIndex: selectedPrimaryIndex,
+        onDestinationSelected: (index) => setState(() => _tab = primaryTabs[index]),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Home'),
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Models'),
           NavigationDestination(icon: Icon(Icons.cloud_queue_outlined), selectedIcon: Icon(Icons.cloud), label: 'Cloud'),
-          NavigationDestination(icon: Icon(Icons.code_outlined), selectedIcon: Icon(Icons.code), label: 'GitHub'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory), label: 'Workers'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
         ],
       ),
     );
@@ -657,8 +685,7 @@ class _DashboardPageState extends State<DashboardPage> {
         const Row(children: [
           Icon(Icons.cloud_outlined, color: Color(0xFF48C7B5)),
           SizedBox(width: 10),
-          Text('Self-hosted server', style: TextStyle(fontWeight: FontWeight.w700)),
-        ]),
+          Text('Self-hosted server', style: TextStyle(fontWeight: FontWeight.w700)),        ]),
         const SizedBox(height: 8),
         Text('Enter the URL of the Python server running in Termux and its private access token. The token is stored using Android secure storage.',
           style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12)),
