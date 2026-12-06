@@ -11,6 +11,12 @@ class GitHubContentItem {
     htmlUrl:(j['html_url'] as String?)??'');
 }
 
+class GitHubContentPage {
+  const GitHubContentPage({required this.items, required this.hasMore});
+  final List<GitHubContentItem> items;
+  final bool hasMore;
+}
+
 class GitHubRepositoryService {
   GitHubRepositoryService({Dio? dio}):_dio=dio??Dio(BaseOptions(
     baseUrl:'https://api.github.com',
@@ -44,17 +50,20 @@ class GitHubRepositoryService {
     await _secure.delete(key:_tokenKey);await _secure.delete(key:_repoKey);
     _token=null;repository=null;
   }
-  Future<List<GitHubContentItem>> listContents({String path=''}) async {
+  Future<GitHubContentPage> listContentsPage({String path='', int page=1}) async {
     final repo=repository;
     if(repo==null) throw Exception('Connect a GitHub repository first.');
     final parts=repo.split('/');
     final encoded=path.trim().isEmpty?'': '/'+path.split('/').map(Uri.encodeComponent).join('/');
-    final response=await _dio.get('/repos/${parts[0]}/${parts[1]}/contents$encoded',options:_auth);
+    final response=await _dio.get('/repos/${parts[0]}/${parts[1]}/contents$encoded',
+      queryParameters:{'per_page':100,'page':page},options:_auth);
     final data=response.data;
     final rows=data is List?data:(data is Map?[data]:[]);
-    return rows.map((e)=>GitHubContentItem.fromJson(Map<String,dynamic>.from(e as Map))).toList()
+    final items=rows.map((e)=>GitHubContentItem.fromJson(Map<String,dynamic>.from(e as Map))).toList()
       ..sort((a,b)=>a.type==b.type?(a.name.toLowerCase().compareTo(b.name.toLowerCase())):(a.type=='dir'?-1:1));
+    return GitHubContentPage(items:items,hasMore:items.length==100);
   }
+  Future<List<GitHubContentItem>> listContents({String path=''}) async => (await listContentsPage(path:path)).items;
   Future<void> downloadFile(GitHubContentItem item,String destination) async {
     if(item.type!='file'||item.downloadUrl.isEmpty) throw Exception('This item is not a downloadable file.');
     if(item.size>100*1024*1024) throw Exception('GitHub repository files over 100 MB are not supported. Use a GitHub Release asset or Git LFS.');
