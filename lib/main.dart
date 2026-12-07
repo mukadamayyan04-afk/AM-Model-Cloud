@@ -802,16 +802,27 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<void> _startComputeWorker() async {
     if (!_cloud.isConfigured || _computeBusy || (_computeModelName ?? '').isEmpty) return;
+    if (_computeRuntimeInfo?['vulkanDeviceDetected'] != true) {
+      if (mounted) setState(() => _workerStatus = 'Refresh hardware + server diagnostics first. Start is enabled only when llama.cpp reports a Vulkan device.');
+      return;
+    }
     setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Starting Vulkan model worker…'; });
     try {
       final result = await _cloud.startCompute(_computeModelName!, onStatus: (status) { if (mounted) setState(() => _workerStatus = 'Background job: $status…'); });
       final status = await _cloud.getComputeStatus();
+      if (status['processRunning'] != true) {
+        throw Exception('The start job completed, but the server does not report a running model process.');
+      }
       if (mounted) setState(() {
         _computeRuntimeInfo = status;
-        _workerStatus = 'Model server started on ${result['device']}. Now run the inference test to verify GPU execution.';
+        _workerStatus = 'Model server started on ${result['device']}. Run inference to verify generation; GPU offload must be confirmed separately.';
       });
     } catch (e) {
       if (mounted) setState(() => _workerStatus = 'Could not start Vulkan worker: $e');
+      try {
+        final status = await _cloud.getComputeStatus();
+        if (mounted) setState(() => _computeRuntimeInfo = status);
+      } catch (_) {}
     } finally { if (mounted) setState(() => _computeBusy = false); }
   }
 
@@ -827,7 +838,7 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _stopComputeWorker() async {
-    if (!_cloud.isConfigured || _computeBusy) return;
+    if (!_cloud.isConfigured || _computeBusy || _computeRuntimeInfo?['processRunning'] != true) return;
     setState(() => _computeBusy = true);
     try {
       await _cloud.stopCompute();
@@ -839,7 +850,10 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _testGpuInference() async {
-    if (!_cloud.isConfigured || _computeBusy) return;
+    if (!_cloud.isConfigured || _computeBusy || _computeRuntimeInfo?['processRunning'] != true) {
+      if (mounted) setState(() => _workerStatus = 'Start a confirmed running model worker before testing inference.');
+      return;
+    }
     setState(() { _computeBusy = true; _computeAnswer = ''; _workerStatus = 'Running a real local inference request…'; });
     try {
       final result = await _cloud.runComputeInference(_computePromptController.text, onStatus: (status) { if (mounted) setState(() => _workerStatus = 'Inference job: $status…'); });
@@ -858,6 +872,8 @@ class _DashboardPageState extends State<DashboardPage> {
     final ggufModels = _cloudModels.where((m) => m.name.toLowerCase().endsWith('.gguf') || m.format.toLowerCase() == 'gguf').toList();
     final device = _deviceVulkanInfo;
     final runtime = _computeRuntimeInfo;
+    final backendReady = runtime?['vulkanDeviceDetected'] == true;
+    final workerRunning = runtime?['processRunning'] == true;
     return ListView(padding: const EdgeInsets.all(18), children: [
       const Text('Compute workers', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
@@ -905,10 +921,12 @@ class _DashboardPageState extends State<DashboardPage> {
           style: TextStyle(color: Colors.white.withValues(alpha: .65), fontSize: 12))),
         const SizedBox(height: 10),
         Row(children: [
-          Expanded(child: FilledButton.icon(onPressed: _computeBusy || ggufModels.isEmpty ? null : _startComputeWorker,
+          Expanded(child: FilledButton.icon(
+            onPressed: _computeBusy || _workerChecking || ggufModels.isEmpty || !backendReady || workerRunning ? null : _startComputeWorker,
             icon: const Icon(Icons.play_arrow), label: const Text('Start Vulkan worker'))),
           const SizedBox(width: 8),
-          Expanded(child: OutlinedButton.icon(onPressed: _computeBusy ? null : _stopComputeWorker,
+          Expanded(child: OutlinedButton.icon(
+            onPressed: _computeBusy || _workerChecking || !workerRunning ? null : _stopComputeWorker,
             icon: const Icon(Icons.stop), label: const Text('Stop worker'))),
         ]),
         const Divider(height: 24),
@@ -918,7 +936,7 @@ class _DashboardPageState extends State<DashboardPage> {
           decoration: const InputDecoration(labelText: 'Test prompt', border: OutlineInputBorder())),
         const SizedBox(height: 10),
         SizedBox(width: double.infinity, child: FilledButton.icon(
-          onPressed: _computeBusy ? null : _testGpuInference,
+          onPressed: _computeBusy || _workerChecking || !workerRunning ? null : _testGpuInference,
           icon: _computeBusy ? const SizedBox(width: 16,height: 16,child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.bolt),
           label: Text(_computeBusy ? 'Working…' : 'Run actual inference test'))),
         if (_computeAnswer.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Container(
