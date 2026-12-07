@@ -505,7 +505,7 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final pages = [_overview(), _library(), _cloudPage(), _githubPage(), _workers(), _settings()];
-    const primaryTabs = [0, 1, 2, 4];
+    const primaryTabs = [0, 1, 2, 3, 4];
     final selectedPrimaryIndex = primaryTabs.indexOf(_tab);
     return Scaffold(
       appBar: AppBar(
@@ -554,6 +554,7 @@ class _DashboardPageState extends State<DashboardPage> {
           NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Home'),
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Models'),
           NavigationDestination(icon: Icon(Icons.cloud_queue_outlined), selectedIcon: Icon(Icons.cloud), label: 'Cloud'),
+          NavigationDestination(icon: Icon(Icons.code_outlined), selectedIcon: Icon(Icons.code), label: 'GitHub'),
           NavigationDestination(icon: Icon(Icons.memory_outlined), selectedIcon: Icon(Icons.memory), label: 'Workers'),
         ],
       ),
