@@ -24,9 +24,15 @@ COMPUTE_LOG = APP_DIR / "llama-server.log"
 def run_probe(command, timeout=8):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        return {"available": result.returncode == 0, "output": (result.stdout + "\\n" + result.stderr).strip()[-12000:]}
+        return {"available": result.returncode == 0, "output": (result.stdout + "\n" + result.stderr).strip()[-12000:]}
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"available": False, "output": str(exc)}
+
+def vulkan_device_name(output):
+    """Return the llama.cpp Vulkan backend identifier, e.g. Vulkan0."""
+    match = re.search(r"\b(Vulkan\d*)\s*[:(]", output or "", re.I)
+    return match.group(1) if match else None
+
 
 def llama_binary():
     configured = str(json.loads(CONFIG.read_text(encoding="utf-8")).get("llama_server", "")) if CONFIG.exists() else ""
@@ -45,7 +51,10 @@ def compute_status():
             "vulkanProbeAvailable": vulkan["available"], "vulkanProbe": vulkan["output"][:4000],
             "deviceListAvailable": devices["available"],
             "devices": devices["output"][:8000],
-            "vulkanDeviceDetected": bool(re.search(r"Vulkan\\d*\\s*[:(]", devices["output"], re.I)),
+            "vulkanDeviceDetected": bool(vulkan_device_name(devices["output"])),
+            "vulkanDeviceName": vulkan_device_name(devices["output"]) or "",
+            "runtimeDiagnostic": ("Vulkan backend device found." if vulkan_device_name(devices["output"]) else
+                "No Vulkan backend device is listed. Check the Vulkan-enabled llama-server build and the phone's Vulkan driver/API level."),
             "processRunning": running, "model": COMPUTE_MODEL or "",
             "device": COMPUTE_DEVICE or "",
             "inferenceVerified": COMPUTE_LAST_INFERENCE is not None,
@@ -71,10 +80,10 @@ def start_compute(model_name, data_dir, db_path):
     binary = llama_binary()
     if not binary: raise RuntimeError("llama-server not installed. Install a build with Vulkan backend enabled first.")
     devices = run_probe([binary, "--list-devices"], 15)
-    match = re.search(r"(Vulkan\\d*)\\s*[:(]", devices["output"], re.I)
-    if not devices["available"] or not match:
-        raise RuntimeError("No Vulkan device was reported by llama-server --list-devices. CPU fallback is not being labelled as GPU.")
-    device = match.group(1)
+    device = vulkan_device_name(devices["output"])
+    if not devices["available"] or not device:
+        detail = devices["output"][:1200] or "No device details returned."
+        raise RuntimeError("No Vulkan device was reported by llama-server --list-devices. CPU fallback is not labelled as GPU. Runtime output: " + detail)
     row, model_path = find_model(model_name, data_dir, db_path)
     with COMPUTE_LOCK:
         if COMPUTE_PROCESS is not None and COMPUTE_PROCESS.poll() is None:
