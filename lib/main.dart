@@ -876,6 +876,9 @@ class _DashboardPageState extends State<DashboardPage> {
           onPressed: _workerChecking ? null : _scanDeviceVulkan,
           icon: const Icon(Icons.memory), label: const Text('Scan device Vulkan support'))),
       ]))),
+      if (device != null && device['vulkanVersion']?.toString().startsWith('1.1') == true)
+        _card(Icons.warning_amber_rounded, 'Vulkan compatibility warning',
+          'This phone reports Vulkan 1.1. Current llama.cpp Termux Vulkan guidance specifies Vulkan 1.2 as the minimum. The official Vulkan worker may not run on this device; do not treat a CPU run as GPU acceleration.'),
       if (runtime != null) _card(Icons.developer_board, 'llama.cpp Vulkan backend',
         'Binary: ${runtime['binaryFound']} • Vulkan device: ${runtime['vulkanDeviceDetected']} • Running: ${runtime['processRunning']} • Inference verified: ${runtime['inferenceVerified']}'),
       if (runtime != null && (runtime['devices']?.toString().isNotEmpty ?? false))
